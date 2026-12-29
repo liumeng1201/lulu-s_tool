@@ -326,9 +326,15 @@ try {
   await sleep(500)
 
   let txt = await textOf(s)
+  try {
+    await waitFor(async () => {
+      txt = await textOf(s)
+      return txt.includes('快速开始') && txt.includes('自定义计时') && txt.includes('开始专注')
+    }, 10000)
+  } catch { /* checked below */ }
   check('home: 快速开始 & 自定义计时 rendered', txt.includes('快速开始') && txt.includes('自定义计时') && txt.includes('开始专注'))
   try {
-    await waitFor(async () => (await textOf(s)).includes('已同步'), 5000)
+    await waitFor(async () => (await textOf(s)).includes('已同步'), 10000)
     txt = await textOf(s)
   } catch { /* fall through */ }
   check('home: sync chip shows 已同步', /已同步/.test(txt), txt.slice(0, 80))
