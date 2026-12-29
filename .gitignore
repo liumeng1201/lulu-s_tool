@@ -6,6 +6,18 @@ web/
 .tmpdata/
 *.log
 
+# 环境变量与密钥（绝不入库）
+.env
+.env.local
+*.env.local
+
+# 数据库与备份、手工备份文件
+*.db
+*.db-wal
+*.db-shm
+*.bak
+*.bak-*
+
 # 助理工作区记忆（不随代码发布）
 .workbuddy/
 

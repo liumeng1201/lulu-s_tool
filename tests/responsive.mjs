@@ -16,6 +16,18 @@ import net from 'node:net'
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const ARGS = process.argv.slice(2).filter((a) => !a.startsWith('--'))
 const TARGET = ARGS[0] || process.env.RESPONSIVE_BASE_URL || ''
+function isLoopbackUrl(u) {
+  try {
+    const h = new URL(u).hostname
+    return h === '127.0.0.1' || h === 'localhost' || h === '[::1]' || h === '::1'
+  } catch {
+    return false
+  }
+}
+if (TARGET && !isLoopbackUrl(TARGET) && process.env.E2E_ALLOW_PUBLIC !== '1') {
+  console.error('拒绝向非本机地址运行浏览器测试！默认测试会自动启动隔离后端；如确需测外部实例（只读页面+本地计时，不写接口），请设 E2E_ALLOW_PUBLIC=1。')
+  process.exit(2)
+}
 const OUT = ARGS[1] || path.join(REPO, '.tmpdata', 'responsive')
 const TMP_ROOT = mkdtempSync(path.join(os.tmpdir(), 'lulu-resp-'))
 

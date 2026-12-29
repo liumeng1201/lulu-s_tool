@@ -1,0 +1,38 @@
+# 更新日志（CHANGELOG）
+
+本项目采用双组件版本号：
+- **前端版本**（`app/package.json`）：当前 **v1.1.0**
+- **后端版本**（`server/server.py` 的 `VERSION`，`/api/health` 返回）：当前 **v0.3.0**
+
+两者独立演进，部署时保持兼容（同一提交的前后端配套发布）。
+
+## 2026-12-29 — 前端 v1.1.0 / 后端 v0.3.0（安全、同步可靠性、多标签一致性与工程化大修）
+
+对应 `docs/代码审查报告.md` 的 P0 / P1 / P2 三批修复：
+
+### 后端 v0.3.0
+- **安全加固**：`/api/sync` 强制 `Content-Type: application/json`（防 CSRF 简单请求，错误类型返回 415 并关闭连接）；同源不输出 CORS 允许头；按 IP 滑动窗口限流（默认 180 次/分，超限 429，IP 取 `CF-Connecting-IP`/`X-Real-IP`/对端 IP，防伪造 `X-Forwarded-For`）；单次删除操作上限 100、总 op 上限 300、请求体上限 512KB。
+- **可选接口密钥**：设置环境变量 `LULU_API_KEY` 后，`/api/sync` 与 `/api/sessions` 校验 `X-Lulu-Key`（`hmac.compare_digest`）；默认不设置以保持“打开即用、无登录”。
+- **时间戳与数据完整性**：客户端 `updatedAt`/`deletedAt` 钳制在 `[now-365d, now+5min]` 之外越界重置为服务端当前时间，杜绝“未来时间冻结记录”和“超大 deletedAt 永久压制”；`delete` 与 `upsert` 统一校验 id 字符集；新增 `seq` 单调列并自动迁移旧库；排序统一 `started_at DESC, ended_at DESC, seq DESC`。
+- **墓碑与删除传播**：`/api/sync` 响应新增 `deletedIds`（最近 10000 条墓碑 id），用于客户端剔除其它设备已删除的缓存副本；超过 90 天且对应会话已不存在的墓碑自动清理。
+- **请求健壮性与安全响应头**：严格校验 `Content-Length`（非纯数字 400、超限 413 并 `Connection: close`，循环精确读满字节，socket 超时 15s，并发信号量 32）；统一异常兜底返回 JSON 500 而非挂起连接；所有响应带 `X-Frame-Options: DENY`、`X-Content-Type-Options: nosniff`、`Referrer-Policy`、`Permissions-Policy` 与 CSP（静态响应同样带 `nosniff` 等头）；支持 `ETag`/`304`；静态路径用 `Path.is_relative_to` + 拒绝 `..`/反斜杠/NUL；`sw.js`/`index.html` 响应 `Cache-Control: no-cache`；`/api/sessions` 上限提升至 10000 条且带 `seq`。
+- **备份与日志**：每日首次写入**前**拍快照 `backup/lulu-YYYYMMDD.db`（避免“当天第一条写入是删除”导致备份为空库），每 6 小时原子刷新 `backup/latest.db`，滚动保留 14 份日备；备份失败与异常写入 `RotatingFileHandler`（默认 `data/lulu.log`，5MB×3，无 stdout 无限追加日志）。
+- **进程看护与优雅停机**：新增 `run.sh` 看护循环（异常退出自动拉起），`start.sh` 校验 `/proc/<pid>/cmdline` 含 `run.sh` 防 PID 复用误判并等待健康检查，`stop.sh` 不误杀自身；注册 `SIGTERM` handler 调用 `srv.shutdown()`，确保 WAL 干净关闭；测试接口 `/api/test-reset`、`/api/test-boom` 仅在 `LULU_TEST_MODE=1` 时启用。
+
+### 前端 v1.1.0
+- **同步可靠性**：`syncNow` 增加 10s `AbortController` 超时、指数退避重试（2s→60s），区分 `offline`（真断网）与 `error`（服务端错误，显示“同步重试中”）；按 `serverTime` 校准 `clockOffset`（`setEvaluation`/`ensureRecorded`/`deleteSession` 使用校准时间）；`serverSessions` 改为按 `updatedAt` 合并（配合 `deletedIds` 剔除已删项）而非整体替换，不再丢本地缓存。
+- **Outbox 防丢与多标签一致性**：按服务端批次上限分块（每批 ≤200 操作且删除 ≤80）发送，完成后按操作指纹（而非下标切片）移除已提交项，避免并发合并时误删未发操作；`storage` 事件 + `BroadcastChannel('lulu-store')` 跨标签合并 outbox（按指纹去重排序）并同步 `active` 计时、`pendingDone`、偏好与本地会话缓存。
+- **本机存储容错**：`readLS` 增加结构与字段校验，损坏数据自动回退默认值；`writeLS` 失败设置 `storageError` 并在顶部显示醒目提示条。
+- **计时与音频**：`pauseTimer`/`endEarly` 统一用 `remainingMsOf()`；`loop()` 每秒更新一次 `nowTick`（避免 250ms 全树重算），`todayStats`/`weekStats` 与 `greeting`、历史分组订阅 `nowTick` 跨午夜/跨时段自动刷新；保留墙钟 `endAt` 作为到点判据（兼容 iOS/macOS 休眠时 `performance.now()` 停摆的真实场景）；Wake Lock 异常释放后自动重新申请并捕获 `release()` rejection；`playChime` 改为 async 先 `await resume()` 再排音符，结束页增加点击吉祥物重播提示音按钮（补后台无手势解锁场景）。
+- **PWA 非打断更新**：`registerType` 改为 `'prompt'`，手动 `registerSW`（`lib/swUpdate.ts`），新 Service Worker 就绪后显示“✨ 有新版本啦，点这里更新”浮动按钮，由用户点击后更新（避免计时中途被自动刷新打断）；每 30 分钟与回到前台时主动 `registration.update()`；manifest 补 `id`/`categories`，主题色统一 `#FF6F61`，横屏改为 `any`。
+- **单滚动容器与自适应**：`.main` 固定 `overflow: hidden`，首页/计时页在自身 `.page` 内滚动且子元素不收缩，常规尺寸一屏完整显示，极矮屏/横屏在页面层兜底滚动且底部内容不被底栏遮挡。
+- **交互、可访问性与打磨**：
+  - 历史页支持“补评”/点击评价表情修改评价（弹窗内复用 `EvalPicker`，未选时禁用保存按钮）。
+  - `ConfirmDialog` 打开自动聚焦“取消”按钮、Esc 触发取消、Tab 焦点循环锁定在弹窗内、关闭后恢复焦点；`EvalPicker` 采用 roving `tabindex` 并支持方向键/Home/End 切换选项；移除 viewport `maximum-scale=1` 恢复双指缩放。
+  - `DoneView` 彩纸改 `position: fixed` 不随内容滚动偏移；`fmtDuration` 与 `fmtMinutes` 统一换算规则（正数最小 1 分钟，不再出现“0 分钟”不一致）；`fmtDayLabel` 用本地日期分量 UTC 零点差避免夏令时偏差。
+  - 版本号统一为前端 v1.1.0、后端 v0.3.0，新增 `CHANGELOG.md`、ESLint 9 + Prettier 配置与 GitHub Actions CI。
+
+### 测试与部署
+- `tests/test_api.py` 重写为临时目录 + 随机端口多实例隔离测试（53 项检查，含 A1–A4 回归、旧库迁移、写入前备份、API Key、限流、500 兜底、测试模式隔离、SIGTERM、`deletedIds`、405 连接关闭与 `sw.js` 缓存/安全头）。
+- `tests/e2e.mjs`（39 项）与 `tests/responsive.mjs`（26 项）默认自启隔离后端、跨平台探测浏览器、基线差值断言并仅清理测试自建数据；拒绝非回环目标（除非显式 `E2E_ALLOW_PUBLIC=1`）；新增多标签同步/outbox 合并、跨端删除传播、设备休眠到点、步进边界、历史补评与弹窗焦点/Esc/radio 方向键等回归用例；新增 `tests/test_format.mjs`（6 项，含跨夏令时时区子进程测试）。
+- `deploy/deploy.sh` 改为上传到 `.deploy_tmp` / `web.new` 校验后原子切换（保留 `web.prev` 可回滚），仅后端文件变更才重启，部署前后断言线上 sessions 条数不变；新增幂等 `deploy/bootstrap.sh`（nginx 补丁 + `nginx -t` 后 reload + 启动恢复链登记）。

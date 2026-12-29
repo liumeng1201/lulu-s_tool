@@ -2,7 +2,8 @@
 import { computed, ref } from 'vue'
 import Mascot from '../components/Mascot.vue'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
-import { deleteSession, pendingCount, sessions, syncState, todayStats, weekStats } from '../lib/store'
+import EvalPicker from '../components/EvalPicker.vue'
+import { deleteSession, nowTick, pendingCount, sessions, setEvaluation, syncState, todayStats, weekStats } from '../lib/store'
 import { fmtDayLabel, fmtDuration, fmtMinutes, fmtTimeOfDay, startOfDay } from '../lib/format'
 import { EVAL_MAP } from '../lib/eval'
 import type { Session } from '../types'
@@ -12,6 +13,8 @@ const emit = defineEmits<{ (e: 'go-home'): void }>()
 type Filter = 'all' | 'done' | 'undone'
 const filter = ref<Filter>('all')
 const toDelete = ref<Session | null>(null)
+const toEval = ref<Session | null>(null)
+const evalDraft = ref<number | null>(null)
 
 const counts = computed(() => {
   let done = 0
@@ -27,6 +30,7 @@ const filtered = computed(() => {
 })
 
 const groups = computed(() => {
+  void nowTick.value // 跨午夜自动刷新“今天 / 昨天”分组标题
   const out: Array<{ key: number; label: string; items: Session[] }> = []
   for (const s of filtered.value) {
     const key = startOfDay(s.startedAt)
@@ -57,6 +61,18 @@ function evalOf(score: number | null) {
 function confirmDelete(): void {
   if (toDelete.value) deleteSession(toDelete.value.id)
   toDelete.value = null
+}
+
+function openEval(s: Session): void {
+  toEval.value = s
+  evalDraft.value = s.evaluation
+}
+
+function confirmEval(): void {
+  if (toEval.value && evalDraft.value != null) {
+    setEvaluation(toEval.value.id, evalDraft.value)
+  }
+  toEval.value = null
 }
 </script>
 
@@ -128,9 +144,17 @@ function confirmDelete(): void {
               </div>
             </div>
             <div class="i-side">
-              <span v-if="evalOf(s.evaluation)" class="i-eval" :title="evalOf(s.evaluation)!.label" :aria-label="evalOf(s.evaluation)!.label">
+              <button
+                v-if="evalOf(s.evaluation)"
+                type="button"
+                class="i-eval i-eval-btn"
+                :title="'修改评价：' + evalOf(s.evaluation)!.label"
+                :aria-label="'修改评价：' + evalOf(s.evaluation)!.label"
+                @click="openEval(s)"
+              >
                 {{ evalOf(s.evaluation)!.emoji }}
-              </span>
+              </button>
+              <button v-else type="button" class="i-eval-add" :aria-label="'给这条记录补评'" @click="openEval(s)">补评</button>
               <button type="button" class="i-del" aria-label="删除这条记录" @click="toDelete = s">✕</button>
             </div>
           </li>
@@ -149,6 +173,22 @@ function confirmDelete(): void {
       @confirm="confirmDelete"
     >
       <template #icon>🗑</template>
+    </ConfirmDialog>
+
+    <ConfirmDialog
+      :open="!!toEval"
+      title="给这次专注打个分"
+      message="今天觉得自己表现得怎么样呀？"
+      cancel-text="下次再评"
+      confirm-text="保存评价"
+      :confirm-disabled="evalDraft == null"
+      @cancel="toEval = null"
+      @confirm="confirmEval"
+    >
+      <template #icon>🌟</template>
+      <div class="eval-wrap">
+        <EvalPicker v-model="evalDraft" />
+      </div>
     </ConfirmDialog>
   </section>
 </template>
@@ -381,14 +421,44 @@ function confirmDelete(): void {
   line-height: 1.2;
 }
 
+.i-eval-btn {
+  min-width: 36px;
+  min-height: 32px;
+  border-radius: 10px;
+}
+
+.i-eval-btn:active {
+  background: var(--tomato-soft);
+}
+
+.i-eval-add {
+  padding: 4px 9px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--tomato-dark);
+  background: var(--tomato-soft);
+  min-height: 28px;
+}
+
 .i-del {
-  width: 30px;
-  height: 30px;
+  width: 34px;
+  height: 34px;
   border-radius: 50%;
   font-size: 13px;
   font-weight: 700;
   color: var(--ink-faint);
   background: transparent;
+}
+
+.eval-wrap {
+  margin-top: 18px;
+}
+
+:deep(.eval-item:focus-visible),
+:deep(.dlg-btn:focus-visible) {
+  outline: 3px solid #4ea8de;
+  outline-offset: 2px;
 }
 
 .i-del:active {

@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: app
+        run: npm ci
+
+      - name: ESLint
+        working-directory: app
+        run: npm run lint
+
+      - name: Audit production dependencies (zero runtime deps besides vue)
+        working-directory: app
+        run: npm audit --omit=dev
+
+      - name: Type-check and build frontend (outputs to web/)
+        working-directory: app
+        run: npm run build
+
+      - name: Backend API regression tests (isolated instances)
+        run: python tests/test_api.py
+
+      - name: Format/date unit tests (TZ matrix incl. DST)
+        run: |
+          node --experimental-strip-types tests/test_format.mjs
+
+      - name: Browser E2E (self-spawns isolated backend)
+        run: node tests/e2e.mjs
+
+      - name: Responsive single-screen layout checks
+        run: node tests/responsive.mjs

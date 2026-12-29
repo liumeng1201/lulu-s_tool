@@ -1,21 +1,42 @@
 <script setup lang="ts">
+import { nextTick, ref } from 'vue'
 import { EVAL_OPTIONS } from '../lib/eval'
 
 defineProps<{ modelValue: number | null }>()
 const emit = defineEmits<{ (e: 'update:modelValue', v: number): void }>()
+const groupRef = ref<HTMLElement | null>(null)
+
+function onKeydown(e: KeyboardEvent, idx: number): void {
+  const len = EVAL_OPTIONS.length
+  let next = -1
+  if (e.key === 'ArrowRight' || e.key === 'ArrowDown') next = (idx + 1) % len
+  else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') next = (idx - 1 + len) % len
+  else if (e.key === 'Home') next = 0
+  else if (e.key === 'End') next = len - 1
+  if (next < 0) return
+  e.preventDefault()
+  e.stopPropagation()
+  emit('update:modelValue', EVAL_OPTIONS[next].score)
+  void nextTick(() => {
+    const btns = groupRef.value?.querySelectorAll<HTMLButtonElement>('[role="radio"]')
+    btns?.[next]?.focus()
+  })
+}
 </script>
 
 <template>
-  <div class="eval" role="radiogroup" aria-label="给自己今天的表现打个分">
+  <div ref="groupRef" class="eval" role="radiogroup" aria-label="给自己今天的表现打个分">
     <button
-      v-for="opt in EVAL_OPTIONS"
+      v-for="(opt, idx) in EVAL_OPTIONS"
       :key="opt.score"
       type="button"
       class="eval-item"
       :class="{ on: modelValue === opt.score }"
       role="radio"
       :aria-checked="modelValue === opt.score"
+      :tabindex="modelValue === opt.score || (modelValue === null && idx === 0) ? 0 : -1"
       @click="emit('update:modelValue', opt.score)"
+      @keydown="onKeydown($event, idx)"
     >
       <span class="eval-emoji" aria-hidden="true">{{ opt.emoji }}</span>
       <span class="eval-label">{{ opt.label }}</span>

@@ -11,7 +11,7 @@ const KEY = {
   active: 'lulu.active.v1',
   done: 'lulu.done.v1',
   prefs: 'lulu.prefs.v1',
-  custom: 'lulu.customMin.v1'
+  custom: 'lulu.customMin.v1',
 }
 
 export const storageError = ref(false)
@@ -49,12 +49,18 @@ function isValidId(v: unknown): v is string {
 function isSession(v: unknown): v is Session {
   if (!isRecord(v) || !isValidId(v.id)) return false
   return (
-    typeof v.plannedSec === 'number' && Number.isFinite(v.plannedSec) && v.plannedSec > 0 &&
-    typeof v.actualSec === 'number' && Number.isFinite(v.actualSec) &&
-    typeof v.startedAt === 'number' && Number.isFinite(v.startedAt) &&
-    typeof v.endedAt === 'number' && Number.isFinite(v.endedAt) &&
+    typeof v.plannedSec === 'number' &&
+    Number.isFinite(v.plannedSec) &&
+    v.plannedSec > 0 &&
+    typeof v.actualSec === 'number' &&
+    Number.isFinite(v.actualSec) &&
+    typeof v.startedAt === 'number' &&
+    Number.isFinite(v.startedAt) &&
+    typeof v.endedAt === 'number' &&
+    Number.isFinite(v.endedAt) &&
     typeof v.completed === 'boolean' &&
-    typeof v.updatedAt === 'number' && Number.isFinite(v.updatedAt)
+    typeof v.updatedAt === 'number' &&
+    Number.isFinite(v.updatedAt)
   )
 }
 
@@ -77,7 +83,8 @@ function isActiveTimer(v: unknown): v is ActiveTimer | null {
   if (v === null) return true
   if (!isRecord(v) || !isValidId(v.id)) return false
   return (
-    typeof v.plannedSec === 'number' && v.plannedSec > 0 &&
+    typeof v.plannedSec === 'number' &&
+    v.plannedSec > 0 &&
     typeof v.startedAt === 'number' &&
     typeof v.endAt === 'number' &&
     typeof v.remainingMs === 'number' &&
@@ -153,7 +160,7 @@ export const sessions = computed<Session[]>(() => {
     }
   }
   return [...map.values()].sort(
-    (a, b) => b.startedAt - a.startedAt || b.endedAt - a.endedAt || (b.seq ?? 0) - (a.seq ?? 0)
+    (a, b) => b.startedAt - a.startedAt || b.endedAt - a.endedAt || (b.seq ?? 0) - (a.seq ?? 0),
   )
 })
 
@@ -240,7 +247,7 @@ export async function syncNow(): Promise<void> {
       method: 'POST',
       headers,
       body: JSON.stringify({ ops: sent }),
-      signal: ctrl.signal
+      signal: ctrl.signal,
     })
     if (!res.ok) throw new Error('http ' + res.status)
     const data = (await res.json()) as {
@@ -352,8 +359,10 @@ export function startTimer(plannedSec: number, source: 'quick' | 'custom'): void
     endAt: t0 + sec * 1000,
     remainingMs: sec * 1000,
     paused: false,
-    source
+    source,
   }
+  nowTick.value = t0
+  lastTickSec = Math.floor(t0 / 1000)
   void acquireWakeLock()
 }
 
@@ -361,8 +370,11 @@ export function pauseTimer(): void {
   const a = active.value
   if (!a || a.paused) return
   a.remainingMs = remainingMsOf(a)
-  a.endAt = Date.now() + a.remainingMs
+  const now = Date.now()
+  a.endAt = now + a.remainingMs
   a.paused = true
+  nowTick.value = now
+  lastTickSec = Math.floor(now / 1000)
   releaseWakeLock()
 }
 
@@ -370,8 +382,11 @@ export function resumeTimer(): void {
   const a = active.value
   if (!a || !a.paused) return
   unlockAudio()
-  a.endAt = Date.now() + a.remainingMs
+  const now = Date.now()
+  a.endAt = now + a.remainingMs
   a.paused = false
+  nowTick.value = now
+  lastTickSec = Math.floor(now / 1000)
   void acquireWakeLock()
 }
 
@@ -388,7 +403,7 @@ function ensureRecorded(): void {
     completed: d.completed,
     evaluation: null,
     device: DEVICE,
-    updatedAt: serverNow()
+    updatedAt: serverNow(),
   }
   enqueue({ op: 'upsert', data: s })
 }
@@ -407,7 +422,7 @@ function completeTimer(): void {
     endedAt: a.startedAt + a.plannedSec * 1000,
     completed: true,
     recorded: false,
-    encouragement: pickEncouragement('done')
+    encouragement: pickEncouragement('done'),
   }
   ensureRecorded()
   if (soundOn.value) void playChime('done')
@@ -431,7 +446,7 @@ export function endEarly(): void {
     endedAt: Date.now(),
     completed: false,
     recorded: false,
-    encouragement: pickEncouragement('rest')
+    encouragement: pickEncouragement('rest'),
   }
   ensureRecorded()
   if (soundOn.value) void playChime('rest')
@@ -553,9 +568,13 @@ export function initStore(): void {
   }
 
   // 首次触摸即尝试解锁 Web Audio，提升后台唤醒/定时结束时铃声可播概率
-  window.addEventListener('pointerdown', () => {
-    if (soundOn.value) unlockAudio()
-  }, { capture: true, passive: true })
+  window.addEventListener(
+    'pointerdown',
+    () => {
+      if (soundOn.value) unlockAudio()
+    },
+    { capture: true, passive: true },
+  )
 
   window.addEventListener('online', () => void syncNow())
   window.addEventListener('offline', () => {

@@ -57,7 +57,7 @@ export async function playChime(kind: 'done' | 'rest' | 'tap'): Promise<void> {
       [659.25, 0.14],
       [783.99, 0.28],
       [1046.5, 0.42],
-      [1046.5, 0.7]
+      [1046.5, 0.7],
     ]
     for (const [f, off] of seq) note(c, f, t + off, 0.5, 0.24)
   } else if (kind === 'rest') {

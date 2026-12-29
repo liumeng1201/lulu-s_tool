@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import Mascot from '../components/Mascot.vue'
-import { customMin, startTimer, todayStats } from '../lib/store'
+import { customMin, nowTick, startTimer, todayStats } from '../lib/store'
 import { fmtDuration } from '../lib/format'
 
 const PRESETS = [
@@ -14,6 +14,7 @@ const PRESETS = [
 ] as const
 
 const greeting = computed(() => {
+  void nowTick.value // 订阅时钟心跳，跨小时/跨时段自动刷新问候语
   const h = new Date().getHours()
   if (h < 5) return '夜深啦，该睡觉觉喽～'
   if (h < 11) return '早上好呀，今天也要加油哦！'

@@ -1,5 +1,7 @@
 <script setup lang="ts">
-withDefaults(
+import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
+
+const props = withDefaults(
   defineProps<{
     open: boolean
     title: string
@@ -7,10 +9,72 @@ withDefaults(
     confirmText?: string
     cancelText?: string
     danger?: boolean
+    confirmDisabled?: boolean
   }>(),
-  { message: '', confirmText: '确定', cancelText: '取消', danger: false }
+  { message: '', confirmText: '确定', cancelText: '取消', danger: false, confirmDisabled: false }
 )
 const emit = defineEmits<{ (e: 'confirm'): void; (e: 'cancel'): void }>()
+
+const dlgRef = ref<HTMLElement | null>(null)
+const cancelBtnRef = ref<HTMLButtonElement | null>(null)
+let restoreFocusEl: HTMLElement | null = null
+
+function focusables(): HTMLElement[] {
+  if (!dlgRef.value) return []
+  return Array.from(
+    dlgRef.value.querySelectorAll<HTMLElement>(
+      'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+    )
+  ).filter((el) => el.offsetParent !== null || el === document.activeElement)
+}
+
+function onKeydown(e: KeyboardEvent): void {
+  if (!props.open) return
+  if (e.key === 'Escape') {
+    e.preventDefault()
+    e.stopPropagation()
+    emit('cancel')
+    return
+  }
+  if (e.key !== 'Tab') return
+  const list = focusables()
+  if (!list.length) {
+    e.preventDefault()
+    return
+  }
+  const first = list[0]
+  const last = list[list.length - 1]
+  const active = document.activeElement as HTMLElement | null
+  if (e.shiftKey) {
+    if (!active || active === first || !dlgRef.value?.contains(active)) {
+      e.preventDefault()
+      last.focus()
+    }
+  } else if (!active || active === last || !dlgRef.value?.contains(active)) {
+    e.preventDefault()
+    first.focus()
+  }
+}
+
+watch(
+  () => props.open,
+  (open) => {
+    if (open) {
+      restoreFocusEl = document.activeElement instanceof HTMLElement ? document.activeElement : null
+      window.addEventListener('keydown', onKeydown, true)
+      void nextTick(() => {
+        cancelBtnRef.value?.focus()
+      })
+    } else {
+      window.removeEventListener('keydown', onKeydown, true)
+      const target = restoreFocusEl
+      restoreFocusEl = null
+      if (target && document.contains(target)) void nextTick(() => target.focus())
+    }
+  }
+)
+
+onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown, true))
 </script>
 
 <template>
@@ -18,7 +82,7 @@ const emit = defineEmits<{ (e: 'confirm'): void; (e: 'cancel'): void }>()
     <Transition name="fade">
       <div v-if="open" class="dlg-mask" @click.self="emit('cancel')">
         <Transition name="pop" appear>
-          <div class="dlg card" role="alertdialog" aria-modal="true" :aria-label="title">
+          <div ref="dlgRef" class="dlg card" role="alertdialog" aria-modal="true" :aria-label="title">
             <div class="dlg-emoji" aria-hidden="true">
               <slot name="icon">🤔</slot>
             </div>
@@ -26,10 +90,22 @@ const emit = defineEmits<{ (e: 'confirm'): void; (e: 'cancel'): void }>()
             <p v-if="message" class="dlg-msg">{{ message }}</p>
             <slot />
             <div class="dlg-actions">
-              <button type="button" class="btn dlg-btn" :class="danger ? 'btn-soft' : 'btn-primary'" @click="emit('cancel')">
+              <button
+                ref="cancelBtnRef"
+                type="button"
+                class="btn dlg-btn"
+                :class="danger ? 'btn-soft' : 'btn-primary'"
+                @click="emit('cancel')"
+              >
                 {{ cancelText }}
               </button>
-              <button type="button" class="btn dlg-btn" :class="danger ? 'btn-danger' : 'btn-primary'" @click="emit('confirm')">
+              <button
+                type="button"
+                class="btn dlg-btn"
+                :class="danger ? 'btn-danger' : 'btn-primary'"
+                :disabled="confirmDisabled"
+                @click="emit('confirm')"
+              >
                 {{ confirmText }}
               </button>
             </div>
@@ -90,6 +166,11 @@ const emit = defineEmits<{ (e: 'confirm'): void; (e: 'cancel'): void }>()
   padding: 0 10px;
   font-size: 17px;
   min-height: 54px;
+}
+
+.dlg-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .btn-danger {

@@ -19,7 +19,7 @@ export function initSwUpdate(): void {
         document.addEventListener('visibilitychange', () => {
           if (!document.hidden) void registration.update()
         })
-      }
+      },
     })
     updateFn = (reload?: boolean) => updateSW(reload)
   } catch {

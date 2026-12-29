@@ -328,6 +328,44 @@ def main():
         codes = [rl.sync([])[0] for _ in range(6)]
         check("rate limit 5/min -> 6th returns 429", codes[:5] == [200] * 5 and codes[5] == 429, codes)
 
+        # ================= 实例 a 补充：删除跨端传播字段 / 方法限制 / SW 缓存头 / 安全头 =================
+        now_a = int(time.time() * 1000)
+        sid_prop = "p2-del-prop-01"
+        a.sync([{"op": "upsert", "data": {
+            "id": sid_prop, "plannedSec": 600, "actualSec": 600, "startedAt": now_a - 700000,
+            "endedAt": now_a - 100000, "completed": True, "evaluation": None, "device": "t",
+            "createdAt": now_a - 700000, "updatedAt": now_a - 60000
+        }}])
+        del_resp = j(a.sync([{"op": "delete", "id": sid_prop, "deletedAt": now_a}]))
+        check("sync response includes deletedIds tombstone list (and removes id from sessions)",
+              sid_prop in del_resp.get("deletedIds", []) and all(s["id"] != sid_prop for s in del_resp["sessions"]))
+        # 低于墓碑时间的迟到 upsert 不得复活已删记录
+        revive = j(a.sync([{"op": "upsert", "data": {
+            "id": sid_prop, "plannedSec": 600, "actualSec": 600, "startedAt": now_a - 700000,
+            "endedAt": now_a - 100000, "completed": True, "evaluation": None, "device": "t",
+            "createdAt": now_a - 700000, "updatedAt": now_a - 30000
+        }}]))
+        check("tombstone still blocks late upsert even though id is in deletedIds",
+              all(s["id"] != sid_prop for s in revive["sessions"]))
+
+        for m in ("PUT", "PATCH", "DELETE"):
+            st, _, hd = a.call(m, "/api/sync", raw=b"")
+            check(f"{m} returns 405 and closes connection (no keep-alive pollution)",
+                  st == 405 and hd.get("Connection", "").lower() == "close", (st, hd))
+
+        st, body, hd = a.call("GET", "/sw.js")
+        etag = hd.get("ETag") or hd.get("etag")
+        check("sw.js served with Cache-Control no-cache and ETag",
+              st == 200 and hd.get("Cache-Control", "").lower() == "no-cache" and bool(etag), (st, hd))
+        st304, body304, _ = a.call("GET", "/sw.js", headers={"If-None-Match": etag or ""})
+        check("sw.js conditional request returns 304 empty body", st304 == 304 and body304 == b"", (st304, len(body304)))
+
+        st, _, hhd = a.call("GET", "/api/health")
+        hdr_low = {k.lower(): v for k, v in hhd.items()}
+        check("security headers present on API JSON responses too",
+              st == 200 and hdr_low.get("x-frame-options") == "DENY" and "default-src" in hdr_low.get("content-security-policy", "")
+              and hdr_low.get("x-content-type-options") == "nosniff" and bool(hdr_low.get("referrer-policy")), hdr_low)
+
         print(f"\nALL PASS ({COUNT} checks)")
     finally:
         for inst in insts:

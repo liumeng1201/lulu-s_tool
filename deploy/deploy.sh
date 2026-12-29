@@ -22,6 +22,8 @@ bash "$ALTARE" put "$REPO/server/server.py" "$REMOTE/.deploy_tmp/server.py"
 bash "$ALTARE" put "$REPO/server/run.sh" "$REMOTE/.deploy_tmp/run.sh"
 bash "$ALTARE" put "$REPO/server/start.sh" "$REMOTE/.deploy_tmp/start.sh"
 bash "$ALTARE" put "$REPO/server/stop.sh" "$REMOTE/.deploy_tmp/stop.sh"
+bash "$ALTARE" put "$REPO/deploy/bootstrap.sh" "$REMOTE/.deploy_tmp/bootstrap.sh"
+bash "$ALTARE" put "$REPO/deploy/patch_nginx.py" "$REMOTE/.deploy_tmp/patch_nginx.py"
 bash "$ALTARE" put "$REPO/web" "$REMOTE/web.new"
 
 echo "==> 远端校验新静态资源完整性并原子切换"
@@ -47,9 +49,12 @@ if [ "$NEED_RESTART" = "yes" ]; then
     chmod +x $REMOTE/server.py $REMOTE/run.sh $REMOTE/start.sh $REMOTE/stop.sh; \
     $REMOTE/stop.sh && $REMOTE/start.sh"
 else
-  echo "==> 后端代码未变，不重启后端，仅刷新 start/stop 脚本（下次重启生效）"
+  echo "==> 后端代码未变，不重启后端，仅刷新运维脚本（下次重启生效）"
   bash "$ALTARE" run "cp $REMOTE/.deploy_tmp/start.sh $REMOTE/start.sh && cp $REMOTE/.deploy_tmp/stop.sh $REMOTE/stop.sh; chmod +x $REMOTE/start.sh $REMOTE/stop.sh"
 fi
+
+echo "==> 同步自举脚本与 nginx 补丁脚本"
+bash "$ALTARE" run "cp $REMOTE/.deploy_tmp/bootstrap.sh $REMOTE/bootstrap.sh && cp $REMOTE/.deploy_tmp/patch_nginx.py $REMOTE/patch_nginx.py && chmod +x $REMOTE/bootstrap.sh $REMOTE/patch_nginx.py"
 
 bash "$ALTARE" run "rm -rf $REMOTE/.deploy_tmp $REMOTE/web.prev"
 

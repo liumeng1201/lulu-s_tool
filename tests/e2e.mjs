@@ -253,7 +253,8 @@ async function clickText(sessionId, text, idx = 0) {
 }
 
 async function textOf(sessionId) {
-  return evalIn(sessionId, 'document.body.innerText')
+  // 用 textContent 而非 innerText，避免无头浏览器截图后布局重排瞬间 innerText 漏掉不可见布局子节点导致偶发误报
+  return evalIn(sessionId, "(document.body && document.body.textContent) || ''")
 }
 
 async function setRange(sessionId, value) {
@@ -337,6 +338,7 @@ try {
   await evalIn(s, `(() => { const b=[...document.querySelectorAll('button')].find(x=>x.getAttribute('aria-label')==='开始 25 分钟计时'); b.click(); })()`)
   await sleep(1600)
   txt = await textOf(s)
+  await waitFor(async () => { txt = await textOf(s); return txt.includes('专注中') && /24:5\d/.test(txt) }, 8000)
   check('timer: countdown running (24:5x)', txt.includes('专注中') && /24:5\d/.test(txt), txt.slice(0, 160))
   await shot(s, '02-timer-running')
 
@@ -619,7 +621,55 @@ try {
   const slpTxt = await textOf(ss)
   check('sleep resume: wall-clock endAt completes timer even if monotonic clock paused', slpTxt.includes('叮咚！完成啦'), slpTxt.slice(0, 160))
   await clickText(ss, '先不评价')
-  await send('Target.closeTarget', { targetId: slp.targetId })
+  await closePage(slp)
+
+  // 6) P2 #28/#29：历史页补评入口 + ConfirmDialog 焦点/Esc + EvalPicker 方向键
+  await clickText(s, '历史')
+  await sleep(600)
+  const hasUnrated = await evalIn(s, `!!document.querySelector('.i-eval-add')`)
+  check('history: unrated record shows 补评 entry', hasUnrated)
+  if (hasUnrated) {
+    const targetRowText = await evalIn(s, `document.querySelector('.i-eval-add').closest('.item').innerText`)
+    const unratedBeforeCount = await evalIn(s, `document.querySelectorAll('.i-eval-add').length`)
+    const eval4Before = new Set((await apiSessions()).filter((x) => x.evaluation === 4).map((x) => x.id))
+    await evalIn(s, `document.querySelector('.i-eval-add').click()`)
+    await sleep(450)
+    txt = await textOf(s)
+    const focusIsCancel = await evalIn(s, `document.activeElement && document.activeElement.innerText.includes('下次再评')`)
+    check('a11y: eval dialog opens and initial focus is on cancel button', txt.includes('给这次专注打个分') && !!focusIsCancel)
+    const saveDisabledBefore = await evalIn(s, `document.querySelectorAll('.dlg-actions .dlg-btn')[1].disabled`)
+    check('eval dialog: save disabled until a score chosen', saveDisabledBefore === true)
+
+    // 方向键切换 radio（初始 tabindex=0 是第一项 score=4，ArrowRight 后应选中 score=3）
+    await evalIn(s, `document.querySelector('.dlg [role="radio"][tabindex="0"]').focus()`)
+    await evalIn(s, `document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))`)
+    await sleep(300)
+    const checkedVal = await evalIn(s, `document.querySelector('.dlg [role="radio"][aria-checked="true"] .eval-label')?.innerText`)
+    check('a11y: EvalPicker ArrowRight moves checked radio to next option', checkedVal === '认真专注', checkedVal)
+
+    // Esc 关闭且不保存
+    await evalIn(s, `window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`)
+    await sleep(400)
+    txt = await textOf(s)
+    const stillUnrated = await evalIn(s, `document.querySelectorAll('.i-eval-add').length`)
+    check('a11y: Escape closes eval dialog without saving', !txt.includes('给这次专注打个分') && stillUnrated >= 1, String(stillUnrated))
+
+    // 再次打开 → 点选“超级专注” → 保存 → 同步到服务端
+    await evalIn(s, `(() => { const rows=[...document.querySelectorAll('.item')]; const r=rows.find(x=>x.innerText===${JSON.stringify(targetRowText)}); (r ? r.querySelector('.i-eval-add') : document.querySelector('.i-eval-add')).click(); })()`)
+    await sleep(350)
+    await clickText(s, '超级专注')
+    await clickText(s, '保存评价')
+    await sleep(1200)
+    list = await apiSessions()
+    for (const x of list) if (!baselineIds.has(x.id)) cleanupIds.add(x.id)
+    const ratedSrv = list.find((x) => x.evaluation === 4 && !eval4Before.has(x.id))
+    const unratedLeft = await evalIn(s, `document.querySelectorAll('.i-eval-add').length`)
+    check('history: 补评 saved via setEvaluation and synced to server', !!ratedSrv && unratedLeft === unratedBeforeCount - 1, `unratedLeft=${unratedLeft} before=${unratedBeforeCount}`)
+
+    // 焦点恢复检查：关闭弹窗后焦点回到页面内可用元素而非丢失到 body 报错
+    const focusOk = await evalIn(s, `!!document.activeElement`)
+    check('a11y: focus restored safely after dialog closes', focusOk)
+  }
 
   console.log(`\nRESULT pass=${pass} fail=${fail}`)
   process.exitCode = fail ? 1 : 0

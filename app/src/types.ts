@@ -13,9 +13,7 @@ export interface Session {
   seq?: number
 }
 
-export type Op =
-  | { op: 'upsert'; data: Session }
-  | { op: 'delete'; id: string; deletedAt: number }
+export type Op = { op: 'upsert'; data: Session } | { op: 'delete'; id: string; deletedAt: number }
 
 export interface ActiveTimer {
   id: string
