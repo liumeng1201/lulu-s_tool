@@ -1,17 +1,55 @@
-// 多尺寸一屏自适应走查：用无头 Edge + CDP 实测首页与倒计时页是否无滚动、无遮挡
+// 多尺寸与动态视口一屏自适应走查：用无头 Edge/Chrome + CDP 实测首页与倒计时页
+//
+// - 默认（不传 baseUrl）自动启动隔离本地后端，可离线复现。
+// - 除静态尺寸外，额外测试【不刷新页面】动态改变视口高度（模拟手机浏览器地址栏收起/展开）、
+//   横屏旋转、系统大字体放大下的表现，以及极端矮屏时单容器兜底滚动可达底栏之上的按钮。
+//
 // 用法: node tests/responsive.mjs [baseUrl] [outDir]
-// 公网实测可设 E2E_HOST_IP=104.18.0.106（走真实 Cloudflare 边缘）
 import { spawn } from 'node:child_process'
-import { mkdirSync, writeFileSync, rmSync } from 'node:fs'
+import { mkdirSync, writeFileSync, rmSync, mkdtempSync, existsSync } from 'node:fs'
 import { setTimeout as sleep } from 'node:timers/promises'
+import { fileURLToPath } from 'node:url'
+import os from 'node:os'
 import path from 'node:path'
+import net from 'node:net'
 
-const BASE = process.argv[2] || 'https://lulu.altare.bhawk.de5.net'
-const OUT = process.argv[3] || 'D:/tools-for-lulu/.tmpdata/responsive'
-const HOST_MAP_IP = process.env.E2E_HOST_IP ?? '127.0.0.1'
-const EDGE = 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'
-const PORT = 9334
-const PROFILE = 'D:/tools-for-lulu/.tmpdata/edge-responsive-profile'
+const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const ARGS = process.argv.slice(2).filter((a) => !a.startsWith('--'))
+const TARGET = ARGS[0] || process.env.RESPONSIVE_BASE_URL || ''
+const OUT = ARGS[1] || path.join(REPO, '.tmpdata', 'responsive')
+const TMP_ROOT = mkdtempSync(path.join(os.tmpdir(), 'lulu-resp-'))
+
+function findBrowser() {
+  if (process.env.BROWSER_PATH) return process.env.BROWSER_PATH
+  const candidates = [
+    'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
+    'C:/Program Files/Microsoft/Edge/Application/msedge.exe',
+    'C:/Program Files/Google/Chrome/Application/chrome.exe',
+    'C:/Program Files (x86)/Google/Chrome/Application/chrome.exe',
+    '/usr/bin/microsoft-edge',
+    '/usr/bin/google-chrome',
+    '/usr/bin/chromium-browser',
+    '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+  ]
+  for (const p of candidates) if (existsSync(p)) return p
+  throw new Error('未找到 Edge/Chrome，请通过环境变量 BROWSER_PATH 指定浏览器路径')
+}
+
+function freePort() {
+  return new Promise((res) => {
+    const s = net.createServer()
+    s.listen(0, '127.0.0.1', () => {
+      const p = s.address().port
+      s.close(() => res(p))
+    })
+  })
+}
+
+const EDGE = findBrowser()
+const PORT = await freePort()
+const EDGE_DEBUG_PORT = await freePort()
+const PROFILE = path.join(TMP_ROOT, 'edge-profile')
 
 const SIZES = [
   { name: '360x640', w: 360, h: 640, mustFit: true },
@@ -21,11 +59,40 @@ const SIZES = [
   { name: '430x932', w: 430, h: 932, mustFit: true },
   { name: '768x1024', w: 768, h: 1024, mustFit: true },
   { name: '1280x800', w: 1280, h: 800, mustFit: true },
-  { name: '390x480', w: 390, h: 480, mustFit: false } // 极矮屏兜底，仅记录
+  { name: '390x480', w: 390, h: 480, mustFit: false },
+  { name: '844x390', w: 844, h: 390, mustFit: false } // 手机横屏极矮
 ]
 
-rmSync(PROFILE, { recursive: true, force: true })
 mkdirSync(OUT, { recursive: true })
+
+let BASE = TARGET
+let backendProc = null
+
+async function startIsolatedBackend() {
+  const port = await freePort()
+  const py = process.env.PYTHON || 'python'
+  backendProc = spawn(py, [path.join(REPO, 'server', 'server.py')], {
+    env: {
+      ...process.env,
+      LULU_PORT: String(port),
+      LULU_WEB: path.join(REPO, 'web'),
+      LULU_DATA: path.join(TMP_ROOT, 'data'),
+      LULU_BACKUP: path.join(TMP_ROOT, 'backup'),
+      LULU_LOG_FILE: path.join(TMP_ROOT, 'lulu.log'),
+      LULU_TEST_MODE: '1'
+    },
+    stdio: 'ignore'
+  })
+  const base = `http://127.0.0.1:${port}`
+  for (let i = 0; i < 60; i++) {
+    try {
+      const r = await fetch(base + '/api/health')
+      if (r.ok) return base
+    } catch { /* retry */ }
+    await sleep(150)
+  }
+  throw new Error('隔离后端启动失败')
+}
 
 let pass = 0
 let fail = 0
@@ -35,21 +102,13 @@ function check(name, cond, extra = '') {
     console.log('PASS  ' + name)
   } else {
     fail++
-    console.log('FAIL  ' + name + (extra ? '  -> ' + extra : ''))
+    console.log('FAIL  ' + name + (extra ? '  -> ' + String(extra).slice(0, 400) : ''))
   }
 }
 
-const edge = spawn(EDGE, [
-  '--headless=new',
-  '--disable-gpu',
-  '--hide-scrollbars',
-  '--no-first-run',
-  '--no-default-browser-check',
-  `--remote-debugging-port=${PORT}`,
-  ...(HOST_MAP_IP ? [`--host-resolver-rules=MAP lulu.altare.bhawk.de5.net ${HOST_MAP_IP}`] : []),
-  `--user-data-dir=${PROFILE}`,
-  'about:blank'
-], { stdio: 'ignore' })
+let ws
+let nextId = 1
+const pending = new Map()
 
 async function waitFor(fn, timeout = 15000, step = 150) {
   const t0 = Date.now()
@@ -63,14 +122,14 @@ async function waitFor(fn, timeout = 15000, step = 150) {
   throw new Error('waitFor timeout')
 }
 
-let ws
-let nextId = 1
-const pending = new Map()
-
 async function connect() {
   const ver = await waitFor(async () => {
-    const r = await fetch(`http://127.0.0.1:${PORT}/json/version`)
-    return r.ok ? r.json() : null
+    try {
+      const r = await fetch(`http://127.0.0.1:${EDGE_DEBUG_PORT}/json/version`)
+      return r.ok ? r.json() : null
+    } catch {
+      return null
+    }
   })
   ws = new WebSocket(ver.webSocketDebuggerUrl)
   await new Promise((res, rej) => {
@@ -107,12 +166,18 @@ async function shot(sessionId, name) {
   writeFileSync(path.join(OUT, name + '.png'), Buffer.from(data, 'base64'))
 }
 
+async function setViewport(s, w, h, mobile) {
+  await send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 2, mobile }, s)
+}
+
 const MEASURE = `(() => {
   const nav = document.querySelector('.nav');
   const navTop = nav ? nav.getBoundingClientRect().top : window.innerHeight;
   const main = document.querySelector('.main');
+  const page = document.querySelector('.page.home, .page.timer');
   const last = document.querySelector('.foot-tip') || document.querySelector('.t-end');
-  const buttons = [...document.querySelectorAll('button')].filter(b => b.offsetParent !== null && !b.closest('.nav') && !b.closest('.dlg-mask'));
+  const mainStyle = main ? getComputedStyle(main) : null;
+  const buttons = [...document.querySelectorAll('button')].filter(b => b.offsetParent !== null && !b.closest('.nav') && !b.closest('.dlg-mask') && !b.closest('.done'));
   const out = buttons.filter(b => {
     const r = b.getBoundingClientRect();
     return r.right > window.innerWidth + 1 || r.left < -1 || r.bottom > navTop + 1 || r.top < -1;
@@ -120,59 +185,130 @@ const MEASURE = `(() => {
   return {
     w: window.innerWidth,
     h: window.innerHeight,
-    scrollH: document.documentElement.scrollHeight,
+    docScrollH: document.documentElement.scrollHeight,
     scrollW: document.documentElement.scrollWidth,
-    mainScrollH: main ? main.scrollHeight : 0,
-    mainClientH: main ? main.clientHeight : 0,
+    pageScrollH: page ? page.scrollHeight : 0,
+    pageClientH: page ? page.clientHeight : 0,
+    mainOverflowY: mainStyle ? mainStyle.overflowY : '',
     navTop: Math.round(navTop),
     lastBottom: last ? Math.round(last.getBoundingClientRect().bottom) : 0,
     outOfBounds: out,
-    page: last && last.classList.contains('foot-tip') ? 'home' : 'timer'
+    pageKind: page && page.classList.contains('home') ? 'home' : 'timer'
   };
 })()`
 
-try {
-  await connect()
-  const { targetId } = await send('Target.createTarget', { url: 'about:blank' })
-  const { sessionId: s } = await send('Target.attachToTarget', { targetId, flatten: true })
-  await send('Page.enable', {}, s)
-  await send('Runtime.enable', {}, s)
-  await send('Emulation.setTouchEmulationEnabled', { enabled: true }, s)
+const fits = (m) => m.docScrollH <= m.h + 1 && m.pageScrollH <= m.pageClientH + 1 &&
+  m.lastBottom <= m.navTop + 1 && m.scrollW <= m.w + 1 && m.outOfBounds.length === 0 && m.mainOverflowY === 'hidden'
 
-  for (const sz of SIZES) {
-    await send('Emulation.setDeviceMetricsOverride', {
-      width: sz.w, height: sz.h, deviceScaleFactor: 2, mobile: sz.w < 700
-    }, s)
+async function checkFallbackReachable(s, label, m) {
+  // 兜底模式：极矮屏页面内部可滚动，滚到底后最底部的按钮必须完整出现在底栏之上
+  const after = await evalIn(s, `(() => {
+    const page = document.querySelector('.page.home, .page.timer');
+    page.scrollTop = page.scrollHeight;
+    const last = document.querySelector('.foot-tip') || document.querySelector('.t-end');
+    const nav = document.querySelector('.nav');
+    const navTop = nav ? nav.getBoundingClientRect().top : window.innerHeight;
+    return { lastBottom: Math.round(last.getBoundingClientRect().bottom), navTop: Math.round(navTop), scrollW: document.documentElement.scrollWidth, w: window.innerWidth };
+  })()`)
+  check(`${label} fallback scrollable & bottom reachable above nav`,
+    m.pageScrollH > m.pageClientH + 10 && after.lastBottom <= after.navTop + 1 && after.scrollW <= after.w + 1 && m.mainOverflowY === 'hidden',
+    JSON.stringify({ m: m.pageScrollH + '/' + m.pageClientH, after }))
+}
+
+try {
+  if (!BASE) BASE = await startIsolatedBackend()
+  const edge = spawn(EDGE, [
+    '--headless=new',
+    '--disable-gpu',
+    '--hide-scrollbars',
+    '--no-first-run',
+    '--no-default-browser-check',
+    `--remote-debugging-port=${EDGE_DEBUG_PORT}`,
+    `--user-data-dir=${PROFILE}`,
+    'about:blank'
+  ], { stdio: 'ignore' })
+
+  try {
+    await connect()
+    const { targetId } = await send('Target.createTarget', { url: 'about:blank' })
+    const { sessionId: s } = await send('Target.attachToTarget', { targetId, flatten: true })
+    await send('Page.enable', {}, s)
+    await send('Runtime.enable', {}, s)
+    await send('Emulation.setTouchEmulationEnabled', { enabled: true }, s)
+
+    for (const sz of SIZES) {
+      await setViewport(s, sz.w, sz.h, sz.w < 700)
+      await send('Page.navigate', { url: BASE + '/' }, s)
+      await sleep(1100)
+      await waitFor(async () => (await evalIn(s, `document.body.innerText`)).includes('快速开始'), 6000)
+      // 清掉上个尺寸留下的活动计时，确保测的是首页
+      await evalIn(s, `if (document.querySelector('.t-end')) localStorage.setItem('lulu.active.v1', 'null'), location.reload()`)
+      await sleep(600)
+      await waitFor(async () => (await evalIn(s, `document.body.innerText`)).includes('快速开始'), 6000)
+
+      const home = await evalIn(s, MEASURE)
+      await shot(s, `${sz.name}-home`)
+      if (sz.mustFit) check(`${sz.name} home fits one screen`, fits(home), JSON.stringify(home))
+      else await checkFallbackReachable(s, `${sz.name} home`, home)
+
+      await evalIn(s, `document.querySelector('button[aria-label="开始 25 分钟计时"]').click()`)
+      await sleep(700)
+      const timer = await evalIn(s, MEASURE)
+      await shot(s, `${sz.name}-timer`)
+      if (sz.mustFit) check(`${sz.name} timer fits one screen`, fits(timer), JSON.stringify(timer))
+      else await checkFallbackReachable(s, `${sz.name} timer`, timer)
+
+      await evalIn(s, `localStorage.setItem('lulu.active.v1', 'null')`)
+    }
+
+    // ================= 动态视口变化（不刷新页面，模拟浏览器地址栏展开/收起与横竖屏切换）=================
+    await setViewport(s, 390, 844, true)
     await send('Page.navigate', { url: BASE + '/' }, s)
-    await sleep(1200)
+    await sleep(1100)
     await waitFor(async () => (await evalIn(s, `document.body.innerText`)).includes('快速开始'), 6000)
 
-    // 首页测量
-    const home = await evalIn(s, MEASURE)
-    await shot(s, `${sz.name}-home`)
-    const homeOk = home.scrollH <= home.h + 1 && home.mainScrollH <= home.mainClientH + 1 &&
-      home.lastBottom <= home.navTop + 1 && home.scrollW <= home.w + 1 && home.outOfBounds.length === 0
-    if (sz.mustFit) check(`${sz.name} home fits one screen`, homeOk, JSON.stringify(home))
-    else {
-      console.log(`INFO  ${sz.name} home (fallback) mainScrollH=${home.mainScrollH} mainClientH=${home.mainClientH}`)
-      check(`${sz.name} home fallback scrollable`, home.mainScrollH > home.mainClientH + 10, JSON.stringify(home))
+    // 不刷新，连续改高度：844（收起地址栏）→ 640（展开地址栏+工具栏）→ 680 → 844
+    const heights = [640, 680, 844]
+    for (const hh of heights) {
+      await setViewport(s, 390, hh, true)
+      await sleep(350)
+      const m = await evalIn(s, MEASURE)
+      check(`dynamic(no-reload) home 390x${hh} fits`, fits(m), JSON.stringify(m))
     }
+    // 动态横屏（390×844 → 844×390）：兜底可滚动且不横向溢出
+    await setViewport(s, 844, 390, true)
+    await sleep(350)
+    await checkFallbackReachable(s, 'dynamic(no-reload) rotate home 844x390', await evalIn(s, MEASURE))
 
-    // 开始 25 分钟计时，测量倒计时页
+    // 切回竖屏并开始计时，动态改高度
+    await setViewport(s, 390, 680, true)
+    await sleep(300)
     await evalIn(s, `document.querySelector('button[aria-label="开始 25 分钟计时"]').click()`)
-    await sleep(700)
-    const timer = await evalIn(s, MEASURE)
-    await shot(s, `${sz.name}-timer`)
-    const timerOk = timer.scrollH <= timer.h + 1 && timer.mainScrollH <= timer.mainClientH + 1 &&
-      timer.lastBottom <= timer.navTop + 1 && timer.scrollW <= timer.w + 1 && timer.outOfBounds.length === 0
-    if (sz.mustFit) check(`${sz.name} timer fits one screen`, timerOk, JSON.stringify(timer))
-    else {
-      console.log(`INFO  ${sz.name} timer (fallback) mainScrollH=${timer.mainScrollH} mainClientH=${timer.mainClientH}`)
-      check(`${sz.name} timer fallback scrollable`, timer.mainScrollH > timer.mainClientH + 10, JSON.stringify(timer))
+    await sleep(500)
+    for (const hh of [640, 844]) {
+      await setViewport(s, 390, hh, true)
+      await sleep(350)
+      const m = await evalIn(s, MEASURE)
+      check(`dynamic(no-reload) timer 390x${hh} fits`, fits(m), JSON.stringify(m))
     }
 
-    // 清除本机 active 状态，避免影响下一个尺寸
-    await evalIn(s, `localStorage.removeItem('lulu.active.v1')`)
+    // 大字体（根字号放大 1.2 倍）：横向不溢出，按钮不被裁切（矮屏走兜底滚动，常规屏必须放得下或正常）
+    await setViewport(s, 390, 844, true)
+    await evalIn(s, `document.documentElement.style.fontSize = '19.2px'`)
+    await sleep(350)
+    const bigFont = await evalIn(s, MEASURE)
+    check('large root font (120%): no horizontal overflow & main not nested-scroll', bigFont.scrollW <= bigFont.w + 1 && bigFont.mainOverflowY === 'hidden', JSON.stringify(bigFont))
+    await evalIn(s, `document.documentElement.style.fontSize = ''`)
+
+    // 历史页：确认只有一层滚动容器
+    await evalIn(s, `[...document.querySelectorAll('.nav-item')].find(b=>b.innerText.includes('历史')).click()`)
+    await sleep(500)
+    const histScroll = await evalIn(s, `(() => { const m=document.querySelector('.main'); const h=document.querySelector('.history'); return { mainOverflowY: getComputedStyle(m).overflowY, histOverflowY: getComputedStyle(h).overflowY, hHeight: Math.round(h.getBoundingClientRect().height), navTop: Math.round(document.querySelector('.nav').getBoundingClientRect().top) }; })()`)
+    check('history single scroll container above nav', histScroll.mainOverflowY === 'hidden' && histScroll.histOverflowY === 'auto' && histScroll.hHeight <= histScroll.navTop + 1, JSON.stringify(histScroll))
+  } finally {
+    try { await send('Browser.close') } catch { /* ignore */ }
+    await sleep(400)
+    try { edge.kill() } catch { /* ignore */ }
   }
 
   console.log(`\nRESULT pass=${pass} fail=${fail}`)
@@ -181,8 +317,11 @@ try {
   console.error('RESPONSIVE ERROR:', e)
   process.exitCode = 2
 } finally {
-  try { await send('Browser.close') } catch { /* ignore */ }
-  await sleep(500)
-  try { edge.kill() } catch { /* ignore */ }
-  setTimeout(() => process.exit(process.exitCode || 0), 300)
+  if (backendProc) {
+    try { backendProc.kill('SIGTERM') } catch { /* ignore */ }
+    await sleep(300)
+    try { backendProc.kill() } catch { /* ignore */ }
+  }
+  try { rmSync(TMP_ROOT, { recursive: true, force: true }) } catch { /* ignore */ }
+  setTimeout(() => process.exit(process.exitCode || 0), 200)
 }

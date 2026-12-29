@@ -110,6 +110,10 @@ function startCustom(): void {
 </template>
 
 <style scoped>
+.home > * {
+  flex-shrink: 0;
+}
+
 .home {
   display: flex;
   flex-direction: column;

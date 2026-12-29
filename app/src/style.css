@@ -177,10 +177,15 @@ a {
   }
 }
 
-/* 首页与倒计时页：至少占满可视区域并分配空间；极端矮屏时自然增高以便滚动，不裁切内容 */
+/* 首页与倒计时页：常规尺寸占满可视区域不滚动（由子元素 flex-shrink:0 保证不被挤压变形）；
+   极端矮屏时仅本页内部滚动（单一层滚动容器），内容不被底栏遮挡也不裁切 */
 .page.home,
 .page.timer {
-  min-height: 100%;
+  height: 100%;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
 }
 
 /* 历史页记录条数不固定，在导航之上独立滚动 */

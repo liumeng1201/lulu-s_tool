@@ -7,23 +7,26 @@ export default defineConfig({
   plugins: [
     vue(),
     VitePWA({
-      registerType: 'autoUpdate',
-      injectRegister: 'auto',
+      // 改为 prompt + 手动注册：避免计时中或结束页弹出时被自动 reload 打断
+      registerType: 'prompt',
+      injectRegister: false,
       includeAssets: ['favicon.svg', 'icons/apple-touch-icon.png'],
       manifest: {
+        id: '/',
         name: 'LuLu 番茄钟',
         short_name: 'LuLu番茄钟',
         description: '给小朋友写作业用的专注计时器：快速计时、自定义计时、鼓励与自评、跨设备同步',
         lang: 'zh-CN',
-        theme_color: '#FF7A6B',
+        categories: ['education', 'productivity'],
+        theme_color: '#FF6F61',
         background_color: '#FFF7EF',
         display: 'standalone',
-        orientation: 'portrait',
+        orientation: 'any',
         start_url: '/',
         scope: '/',
         icons: [
-          { src: '/icons/icon-192.png', sizes: '192x192', type: 'image/png' },
-          { src: '/icons/icon-512.png', sizes: '512x512', type: 'image/png' },
+          { src: '/icons/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
+          { src: '/icons/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
           { src: '/icons/icon-512-maskable.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' }
         ]
       },
@@ -32,7 +35,8 @@ export default defineConfig({
         navigateFallback: '/index.html',
         navigateFallbackDenylist: [/^\/api\//],
         cleanupOutdatedCaches: true,
-        clientsClaim: true
+        clientsClaim: false,
+        skipWaiting: false
       }
     })
   ],

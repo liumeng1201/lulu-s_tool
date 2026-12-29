@@ -72,6 +72,10 @@ function onConfirmEnd(): void {
 </template>
 
 <style scoped>
+.timer > * {
+  flex-shrink: 0;
+}
+
 .timer {
   display: flex;
   flex-direction: column;

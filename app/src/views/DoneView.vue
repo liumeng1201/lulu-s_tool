@@ -2,7 +2,8 @@
 import { computed, ref } from 'vue'
 import Mascot from '../components/Mascot.vue'
 import EvalPicker from '../components/EvalPicker.vue'
-import { finishEvaluation, pendingDone } from '../lib/store'
+import { finishEvaluation, pendingDone, soundOn } from '../lib/store'
+import { playChime, unlockAudio, vibrate } from '../lib/sound'
 import { fmtMinutes } from '../lib/format'
 
 const score = ref<number | null>(null)
@@ -31,6 +32,14 @@ function submit(): void {
 function skip(): void {
   finishEvaluation(null)
 }
+
+/** 点一下番茄小人可以再听一次提示音（后台唤醒导致首次铃声未解锁时也能手动听/测音） */
+function replayChime(): void {
+  unlockAudio()
+  if (!soundOn.value) return
+  void playChime(d.value?.completed ? 'done' : 'rest')
+  vibrate(80)
+}
 </script>
 
 <template>
@@ -53,9 +62,11 @@ function skip(): void {
     </div>
 
     <div class="done-body">
-      <div class="done-mascot">
-        <Mascot :mood="d.completed ? 'happy' : 'rest'" />
-      </div>
+      <button type="button" class="done-mascot-btn" aria-label="点我播放提示音" title="点我再听一次" @click="replayChime">
+        <div class="done-mascot">
+          <Mascot :mood="d.completed ? 'happy' : 'rest'" />
+        </div>
+      </button>
       <div class="done-kicker">{{ title }}</div>
       <h2 class="done-sub">{{ sub }}</h2>
 
@@ -109,6 +120,12 @@ function skip(): void {
     opacity: 1;
     transform: none;
   }
+}
+
+.done-mascot-btn {
+  display: inline-flex;
+  justify-content: center;
+  cursor: pointer;
 }
 
 .done-mascot {
@@ -210,7 +227,7 @@ function skip(): void {
 }
 
 .confetti {
-  position: absolute;
+  position: fixed;
   inset: 0;
   z-index: 1;
   overflow: hidden;

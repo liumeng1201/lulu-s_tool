@@ -141,6 +141,19 @@ function onCdp(method, cb) {
   eventListeners.get(method).push(cb)
 }
 
+// 统一的 Fetch 请求拦截分发（避免多次注册监听器导致 continue/fulfill 互相抢答）
+const syncInterceptors = new Map() // sessionId -> async (requestId) => boolean handled
+onCdp('Fetch.requestPaused', async (p, sid) => {
+  const fn = syncInterceptors.get(sid)
+  try {
+    if (!fn || (await fn(p.requestId)) === true) {
+      await send('Fetch.continueRequest', { requestId: p.requestId }, sid)
+    }
+  } catch {
+    try { await send('Fetch.continueRequest', { requestId: p.requestId }, sid) } catch { /* ignore */ }
+  }
+})
+
 async function waitFor(fn, timeout = 15000, step = 150) {
   const t0 = Date.now()
   while (Date.now() - t0 < timeout) {
@@ -200,6 +213,16 @@ async function newPage(url, { browserContextId, preload } = {}) {
   await send('Page.navigate', { url }, sessionId)
   await sleep(1000)
   return { sessionId, targetId }
+}
+
+async function closePage(p) {
+  try { await send('Page.close', {}, p.sessionId) } catch { /* fallback */ }
+  await sleep(250)
+  try {
+    const infos = await send('Target.getTargets')
+    if (infos.targetInfos.some((t) => t.targetId === p.targetId)) await send('Target.closeTarget', { targetId: p.targetId })
+  } catch { /* ignore */ }
+  await sleep(250)
 }
 
 async function reload(sessionId) {
@@ -288,6 +311,7 @@ try {
     '--hide-scrollbars',
     '--no-first-run',
     '--no-default-browser-check',
+    '--disable-extensions',
     `--remote-debugging-port=${EDGE_DEBUG_PORT}`,
     `--user-data-dir=${PROFILE}`,
     'about:blank'
@@ -358,19 +382,15 @@ try {
 
   // ---- 服务端 500 / 同步失败：状态准确区分 + 自动恢复不卡死 ----
   let failSync = true
-  onCdp('Fetch.requestPaused', async (p, sid) => {
-    try {
-      if (failSync) {
-        await send('Fetch.fulfillRequest', {
-          requestId: p.requestId,
-          responseCode: 503,
-          responseHeaders: [{ name: 'Content-Type', value: 'application/json' }],
-          body: Buffer.from('{"ok":false}').toString('base64')
-        }, sid)
-      } else {
-        await send('Fetch.continueRequest', { requestId: p.requestId }, sid)
-      }
-    } catch { /* ignore */ }
+  syncInterceptors.set(s, async (rid) => {
+    if (!failSync) return false
+    await send('Fetch.fulfillRequest', {
+      requestId: rid,
+      responseCode: 503,
+      responseHeaders: [{ name: 'Content-Type', value: 'application/json' }],
+      body: Buffer.from('{"ok":false}').toString('base64')
+    }, s)
+    return true
   })
   await send('Fetch.enable', { patterns: [{ urlPattern: '*/api/sync*' }] }, s)
   await evalIn(s, `window.dispatchEvent(new Event('online'))`)
@@ -381,6 +401,7 @@ try {
   check('sync error: HTTP 503 shows retrying state (not "offline")', txt.includes('同步重试中') && !txt.includes('离线'), txt.slice(0, 120))
   failSync = false
   await send('Fetch.disable', {}, s)
+  syncInterceptors.delete(s)
   await evalIn(s, `window.dispatchEvent(new Event('online'))`)
   try {
     await waitFor(async () => (await textOf(s)).includes('已同步'), 10000)
@@ -478,6 +499,127 @@ try {
   const itemsB = await evalIn(sb, `document.querySelectorAll('.item').length`)
   check('device B: history shows baseline + 3 sessions', itemsB === baseCount + 3, `${itemsB} expected ${baseCount + 3}`)
   await shot(sb, '12-deviceB-history')
+
+  // ================= P1 回归补充 =================
+  // 1) 自定义步进器边界：最小 1、最大 90（连点不越界）
+  await clickText(s, '计时')
+  await evalIn(s, `(() => { const b=document.querySelector('button[aria-label="减少一分钟"]'); for(let i=0;i<8;i++) b.click(); })()`)
+  await sleep(250)
+  const minVal = await evalIn(s, `document.querySelector('.step-val .num').innerText`)
+  await evalIn(s, `(() => { const b=document.querySelector('button[aria-label="增加一分钟"]'); for(let i=0;i<100;i++) b.click(); })()`)
+  await sleep(250)
+  const maxVal = await evalIn(s, `document.querySelector('.step-val .num').innerText`)
+  check('custom stepper bounds: clamps to [1, 90]', Number(minVal) === 1 && Number(maxVal) === 90, `${minVal} / ${maxVal}`)
+  await setRange(s, 5)
+
+  // 2) 多标签页同步：同一浏览器上下文另开标签页，计时状态无需刷新即同步 + 恢复时双向同步
+  const tab2 = await newPage(BASE + '/')
+  const st2 = tab2.sessionId
+  await sleep(600)
+  await setRange(s, 5)
+  await clickText(s, '开始专注')
+  try {
+    await waitFor(async () => (await textOf(st2)).includes('专注中'), 5000)
+  } catch { /* checked below */ }
+  const tab2TimerTxt = await textOf(st2)
+  check('multi-tab: timer started in tab1 appears in tab2 without reload', tab2TimerTxt.includes('专注中'), tab2TimerTxt.slice(0, 120))
+
+  await clickText(s, '提前结束计时')
+  await clickText(s, '确定结束')
+  await sleep(900)
+  const tab2DoneTxt = await textOf(st2)
+  check('multi-tab: early-end DoneView also appears in tab2', tab2DoneTxt.includes('先休息一下') || tab2DoneTxt.includes('完成啦'), tab2DoneTxt.slice(0, 120))
+  await clickText(s, '先不评价')
+  await sleep(800)
+  const tab2AfterTxt = await textOf(st2)
+  check('multi-tab: closing DoneView returns tab2 to home too', tab2AfterTxt.includes('快速开始') && !tab2AfterTxt.includes('先休息一下'), tab2AfterTxt.slice(0, 120))
+
+  // 3) 多标签页离线并发写入 outbox 合并不丢操作：独立浏览器上下文里开两个标签页，都离线，避免第三个在线标签页抢先同步清空 outbox
+  const mctx = await send('Target.createBrowserContext')
+  const mt1 = await newPage(BASE + '/', { browserContextId: mctx.browserContextId })
+  const mt2 = await newPage(BASE + '/', { browserContextId: mctx.browserContextId })
+  await sleep(500)
+  for (const sid of [mt1.sessionId, mt2.sessionId]) {
+    await send('Network.enable', {}, sid)
+    await send('Network.emulateNetworkConditions', { offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0 }, sid)
+  }
+  await sleep(200)
+  const suffix = Date.now().toString(36)
+  const mId1 = 'merge-tab-a-' + suffix
+  const mId2 = 'merge-tab-b-' + suffix
+
+  // 标签页 A 写入 op1（真实触发 localStorage + watch 持久化），标签页 B 在没收到 A 写入的并发时刻基于旧视图覆盖写入 op2
+  await evalIn(mt1.sessionId, `(() => {
+    const k = 'lulu.outbox.v1';
+    const t0 = Date.now();
+    const op = { op: 'upsert', data: { id: ${JSON.stringify(mId1)}, startedAt: t0 - 60000, endedAt: t0, plannedSec: 60, actualSec: 60, mode: 'custom', completed: true, evaluation: null, device: 'e2e-merge', updatedAt: t0, createdAt: t0 } };
+    localStorage.setItem(k, JSON.stringify([op]));
+    window.dispatchEvent(new StorageEvent('storage', { key: k, newValue: localStorage.getItem(k) }));
+  })()`)
+  await sleep(250)
+  // 并发写冲突：LS 被并发标签页基于旧快照覆盖为仅含 op2；A 收到 storage 事件后应将内存中的 op1 与 incoming 的 op2 合并
+  await evalIn(mt1.sessionId, `(() => {
+    const k = 'lulu.outbox.v1';
+    const t0 = Date.now();
+    const op2 = { op: 'upsert', data: { id: ${JSON.stringify(mId2)}, startedAt: t0 - 60000, endedAt: t0, plannedSec: 60, actualSec: 60, mode: 'custom', completed: true, evaluation: null, device: 'e2e-merge', updatedAt: t0 + 1, createdAt: t0 } };
+    localStorage.setItem(k, JSON.stringify([op2]));
+    window.dispatchEvent(new StorageEvent('storage', { key: k, newValue: localStorage.getItem(k) }));
+  })()`)
+  await sleep(400)
+  const mergedIds = await evalIn(mt1.sessionId, `JSON.parse(localStorage.getItem('lulu.outbox.v1')||'[]').map(x => x.data && x.data.id).filter(Boolean)`)
+  check('multi-tab: mergeOutboxes keeps concurrent upsert ops instead of overwriting', mergedIds.includes(mId1) && mergedIds.includes(mId2), JSON.stringify(mergedIds))
+
+  // 恢复联网后 outbox 冲刷到服务端，两个操作都应到达
+  await send('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 }, mt1.sessionId)
+  await evalIn(mt1.sessionId, `window.dispatchEvent(new Event('online'))`)
+  await waitFor(async () => {
+    const srv = await apiSessions()
+    return srv.some((x) => x.id === mId1) && srv.some((x) => x.id === mId2)
+  }, 12000)
+  const srvAfterMerge = await apiSessions()
+  check('multi-tab: both merged ops reach server after reconnect', srvAfterMerge.some((x) => x.id === mId1) && srvAfterMerge.some((x) => x.id === mId2))
+  for (const id of [mId1, mId2]) cleanupIds.add(id)
+  await closePage(mt1)
+  await closePage(mt2)
+  await send('Target.disposeBrowserContext', { browserContextId: mctx.browserContextId })
+
+  // 4) 跨设备删除传播：设备 B 删除一条测试记录后，设备 A 同步必须移除本地副本（不被 merge 复活）
+  list = await apiSessions()
+  for (const x of list) if (!baselineIds.has(x.id)) cleanupIds.add(x.id)
+  const victim = list.find((x) => cleanupIds.has(x.id))
+  check('cross-device delete: found a non-baseline victim record', !!victim)
+  if (victim) {
+    await evalIn(sb, `(async () => {
+      await fetch('/api/sync', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ops: [{ op: 'delete', id: ${JSON.stringify(victim.id)}, deletedAt: ${victim.updatedAt + 60000} }] }) });
+    })()`)
+    await evalIn(s, `window.dispatchEvent(new Event('online'))`)
+    try {
+      await waitFor(async () => {
+        const local = await evalIn(s, `JSON.parse(localStorage.getItem('lulu.sessions.v1')||'[]').map(x=>x.id)`)
+        return !local.includes(victim.id)
+      }, 10000)
+    } catch { /* checked below */ }
+    const localIdsAfterDel = await evalIn(s, `JSON.parse(localStorage.getItem('lulu.sessions.v1')||'[]').map(x=>x.id)`)
+    check('cross-device delete: device A drops locally merged copy via deletedIds tombstones', !localIdsAfterDel.includes(victim.id), localIdsAfterDel.length)
+  }
+  await send('Target.closeTarget', { targetId: tab2.targetId })
+  await sleep(300)
+
+  // 5) 设备休眠唤醒：performance.now() 不走（休眠不走表），但 Date.now() 前进了 65 秒 → 到点完成
+  const SLEEP_CLOCK = `(() => { window.__sleepOffset = 0; const orig = Date.now.bind(Date); Date.now = () => orig() + window.__sleepOffset; })()`
+  const slp = await newPage(BASE + '/', { preload: SLEEP_CLOCK })
+  const ss = slp.sessionId
+  await setRange(ss, 1)
+  await clickText(ss, '开始专注')
+  await sleep(500)
+  await evalIn(ss, `window.__sleepOffset = 65000`)
+  try {
+    await waitFor(async () => (await textOf(ss)).includes('完成啦'), 6000)
+  } catch { /* checked below */ }
+  const slpTxt = await textOf(ss)
+  check('sleep resume: wall-clock endAt completes timer even if monotonic clock paused', slpTxt.includes('叮咚！完成啦'), slpTxt.slice(0, 160))
+  await clickText(ss, '先不评价')
+  await send('Target.closeTarget', { targetId: slp.targetId })
 
   console.log(`\nRESULT pass=${pass} fail=${fail}`)
   process.exitCode = fail ? 1 : 0

@@ -17,7 +17,7 @@ function getCtx(): AudioContext | null {
   return ctx
 }
 
-/** 用户点击“开始”时调用，解锁 iOS/Android 的自动播放限制 */
+/** 用户点击“开始”或任意触摸时调用，解锁 iOS/Android 的自动播放限制 */
 export function unlockAudio(): void {
   const c = getCtx()
   if (c && c.state === 'suspended') {
@@ -39,11 +39,17 @@ function note(c: AudioContext, freq: number, startAt: number, dur: number, gainP
   osc.stop(startAt + dur + 0.05)
 }
 
-/** 'done'：叮咚上行小旋律；'rest'：温柔下行两音；'tap'：轻点提示 */
-export function playChime(kind: 'done' | 'rest' | 'tap'): void {
+/** 'done'：叮咚上行小旋律；'rest'：温柔下行两音；'tap'：轻点提示。
+ *  先 await resume() 再排程，避免 suspended 状态下音符在恢复前被跳过。 */
+export async function playChime(kind: 'done' | 'rest' | 'tap'): Promise<void> {
   const c = getCtx()
   if (!c) return
-  if (c.state === 'suspended') void c.resume().catch(() => undefined)
+  try {
+    if (c.state === 'suspended') await c.resume()
+  } catch {
+    return
+  }
+  if (c.state !== 'running') return
   const t = c.currentTime + 0.03
   if (kind === 'done') {
     const seq: Array<[number, number]> = [

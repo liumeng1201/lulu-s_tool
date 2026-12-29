@@ -353,6 +353,13 @@ class Store:
             for r in rows
         ]
 
+    def list_tombstone_ids(self, limit: int = 10000) -> list[str]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT id FROM tombstones ORDER BY deleted_at DESC LIMIT ?", (limit,)
+            ).fetchall()
+        return [r["id"] for r in rows]
+
     def reset_all(self) -> None:
         """仅测试模式调用：清空全部会话与墓碑。"""
         with self._lock:
@@ -698,6 +705,7 @@ class Handler(BaseHTTPRequestHandler):
                 "serverTime": now_ms_of(),
                 "result": result,
                 "sessions": store.list_sessions(),
+                "deletedIds": store.list_tombstone_ids(),
             }
         )
 

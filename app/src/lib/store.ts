@@ -14,10 +14,15 @@ const KEY = {
   custom: 'lulu.customMin.v1'
 }
 
-function readLS<T>(key: string, fallback: T): T {
+export const storageError = ref(false)
+
+function readLS<T>(key: string, fallback: T, isValid?: (v: unknown) => boolean): T {
   try {
     const raw = localStorage.getItem(key)
-    return raw ? (JSON.parse(raw) as T) : fallback
+    if (!raw) return fallback
+    const parsed = JSON.parse(raw) as unknown
+    if (isValid && !isValid(parsed)) return fallback
+    return parsed as T
   } catch {
     return fallback
   }
@@ -26,9 +31,72 @@ function readLS<T>(key: string, fallback: T): T {
 function writeLS(key: string, val: unknown): void {
   try {
     localStorage.setItem(key, JSON.stringify(val))
+    if (storageError.value) storageError.value = false
   } catch {
-    /* 存储满/隐私模式：忽略，内存态仍可用 */
+    // 存储满/隐私模式：内存态仍可用，但明确提示用户
+    storageError.value = true
   }
+}
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null
+}
+
+function isValidId(v: unknown): v is string {
+  return typeof v === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(v)
+}
+
+function isSession(v: unknown): v is Session {
+  if (!isRecord(v) || !isValidId(v.id)) return false
+  return (
+    typeof v.plannedSec === 'number' && Number.isFinite(v.plannedSec) && v.plannedSec > 0 &&
+    typeof v.actualSec === 'number' && Number.isFinite(v.actualSec) &&
+    typeof v.startedAt === 'number' && Number.isFinite(v.startedAt) &&
+    typeof v.endedAt === 'number' && Number.isFinite(v.endedAt) &&
+    typeof v.completed === 'boolean' &&
+    typeof v.updatedAt === 'number' && Number.isFinite(v.updatedAt)
+  )
+}
+
+function isSessionList(v: unknown): v is Session[] {
+  return Array.isArray(v) && v.every(isSession)
+}
+
+function isOp(v: unknown): v is Op {
+  if (!isRecord(v)) return false
+  if (v.op === 'upsert') return isSession(v.data)
+  if (v.op === 'delete') return isValidId(v.id) && typeof v.deletedAt === 'number'
+  return false
+}
+
+function isOpList(v: unknown): v is Op[] {
+  return Array.isArray(v) && v.every(isOp)
+}
+
+function isActiveTimer(v: unknown): v is ActiveTimer | null {
+  if (v === null) return true
+  if (!isRecord(v) || !isValidId(v.id)) return false
+  return (
+    typeof v.plannedSec === 'number' && v.plannedSec > 0 &&
+    typeof v.startedAt === 'number' &&
+    typeof v.endAt === 'number' &&
+    typeof v.remainingMs === 'number' &&
+    typeof v.paused === 'boolean'
+  )
+}
+
+function isPendingDone(v: unknown): v is PendingDone | null {
+  if (v === null) return true
+  if (!isRecord(v) || !isValidId(v.id)) return false
+  return (
+    typeof v.plannedSec === 'number' &&
+    typeof v.actualSec === 'number' &&
+    typeof v.startedAt === 'number' &&
+    typeof v.endedAt === 'number' &&
+    typeof v.completed === 'boolean' &&
+    typeof v.recorded === 'boolean' &&
+    typeof v.encouragement === 'string'
+  )
 }
 
 function detectDevice(): string {
@@ -45,15 +113,15 @@ const DEVICE = detectDevice()
 
 // ---------------------------------------------------------------- 状态
 /** 服务端已知的会话（本地缓存，离线时也能看历史） */
-const serverSessions = ref<Session[]>(readLS(KEY.sessions, []))
+const serverSessions = ref<Session[]>(readLS(KEY.sessions, [], isSessionList))
 /** 待同步操作队列（离线时累积，联网后按序提交） */
-const outbox = ref<Op[]>(readLS(KEY.outbox, []))
+const outbox = ref<Op[]>(readLS(KEY.outbox, [], isOpList))
 export const syncState = ref<SyncState>('idle')
 export const lastSyncAt = ref(0)
-export const soundOn = ref<boolean>(readLS(KEY.prefs, { soundOn: true }).soundOn !== false)
-export const active = ref<ActiveTimer | null>(readLS<ActiveTimer | null>(KEY.active, null))
-export const pendingDone = ref<PendingDone | null>(readLS<PendingDone | null>(KEY.done, null))
-/** 每秒跳动的“当前时间”，驱动倒计时重绘 */
+export const soundOn = ref<boolean>(readLS(KEY.prefs, { soundOn: true }, (v) => isRecord(v)).soundOn !== false)
+export const active = ref<ActiveTimer | null>(readLS<ActiveTimer | null>(KEY.active, null, isActiveTimer))
+export const pendingDone = ref<PendingDone | null>(readLS<PendingDone | null>(KEY.done, null, isPendingDone))
+/** 秒级跳动的“当前时间”，驱动倒计时与统计重绘（避免 4 次/秒无效重算） */
 export const nowTick = ref(Date.now())
 /** 自定义计时的分钟数（记住上次的选择） */
 export const customMin = ref<number>(clampMin(readLS(KEY.custom, 25)))
@@ -84,13 +152,17 @@ export const sessions = computed<Session[]>(() => {
       if (!cur || op.deletedAt >= cur.updatedAt) map.delete(op.id)
     }
   }
-  return [...map.values()].sort((a, b) => b.startedAt - a.startedAt || b.endedAt - a.endedAt)
+  return [...map.values()].sort(
+    (a, b) => b.startedAt - a.startedAt || b.endedAt - a.endedAt || (b.seq ?? 0) - (a.seq ?? 0)
+  )
 })
 
 export const pendingCount = computed(() => outbox.value.length)
 
 function statsSince(from: number) {
-  const list = sessions.value.filter((s) => s.startedAt >= from)
+  void nowTick.value // 订阅秒级时钟，跨日/跨周自动刷新统计
+  const now = Date.now()
+  const list = sessions.value.filter((s) => s.startedAt >= from && s.startedAt <= now)
   let focusSec = 0
   let completed = 0
   for (const s of list) {
@@ -100,14 +172,15 @@ function statsSince(from: number) {
   return { count: list.length, completed, focusSec }
 }
 
-export const todayStats = computed(() => statsSince(startOfDay(Date.now())))
-export const weekStats = computed(() => statsSince(startOfWeek(Date.now())))
+export const todayStats = computed(() => statsSince(startOfDay(nowTick.value)))
+export const weekStats = computed(() => statsSince(startOfWeek(nowTick.value)))
 
 // ---------------------------------------------------------------- 同步
 const SYNC_TIMEOUT_MS = 10000
 const MIN_RETRY_MS = 2000
 const MAX_RETRY_MS = 60000
 let syncing = false
+let channel: BroadcastChannel | null = null
 let retryTimer: number | undefined
 let retryDelay = MIN_RETRY_MS
 /** 服务端与本地时钟的偏移（serverTime - Date.now()），用于生成更接近服务端认可的 updatedAt */
@@ -142,8 +215,20 @@ export async function syncNow(): Promise<void> {
     retryTimer = undefined
   }
   syncing = true
-  const sentCount = outbox.value.length
-  const sent = outbox.value.slice()
+  // 分批提交，匹配服务端 MAX_OPS / MAX_DELETES_PER_BATCH 上限，避免离线积压过多时整包 400 导致 outbox 永久卡死
+  const CHUNK_MAX_OPS = 200
+  const CHUNK_MAX_DELETES = 80
+  const sent: Op[] = []
+  let delCount = 0
+  for (const op of outbox.value) {
+    if (sent.length >= CHUNK_MAX_OPS) break
+    if (op.op === 'delete') {
+      if (delCount >= CHUNK_MAX_DELETES) continue
+      delCount++
+    }
+    sent.push(op)
+  }
+  const sentKeys = new Set(sent.map(opKey))
   syncState.value = 'syncing'
   const ctrl = new AbortController()
   const timeoutId = window.setTimeout(() => ctrl.abort(), SYNC_TIMEOUT_MS)
@@ -158,26 +243,36 @@ export async function syncNow(): Promise<void> {
       signal: ctrl.signal
     })
     if (!res.ok) throw new Error('http ' + res.status)
-    const data = (await res.json()) as { ok: boolean; serverTime?: number; sessions: Session[] }
+    const data = (await res.json()) as {
+      ok: boolean
+      serverTime?: number
+      sessions: Session[]
+      deletedIds?: string[]
+    }
     if (!data || !data.ok || !Array.isArray(data.sessions)) throw new Error('bad response')
     if (typeof data.serverTime === 'number' && Number.isFinite(data.serverTime)) {
       const off = data.serverTime - Date.now()
       if (Math.abs(off) < 24 * 3600 * 1000) clockOffset = off
     }
-    // 合并而非直接替换：即使服务端有分页/截断，也不丢本地已缓存的历史
+    // 合并而非直接替换：即使服务端有分页/截断，也不丢本地已缓存的历史；
+    // 同时依据服务端墓碑集合剔除在其它设备上被删除的记录，保证删除能跨端传播。
+    const deletedSet = new Set(Array.isArray(data.deletedIds) ? data.deletedIds : [])
     const map = new Map<string, Session>()
-    for (const s of serverSessions.value) map.set(s.id, s)
+    for (const s of serverSessions.value) {
+      if (!deletedSet.has(s.id)) map.set(s.id, s)
+    }
     for (const s of data.sessions) {
       const cur = map.get(s.id)
       if (!cur || s.updatedAt >= cur.updatedAt) map.set(s.id, s)
     }
     serverSessions.value = [...map.values()]
-    // 请求期间可能又产生了新操作：只移除已提交的前 sentCount 条
-    outbox.value = outbox.value.slice(sentCount)
+    // 请求期间可能又产生了新操作或合并了其它标签页的 outbox：只按操作指纹移除本次已成功提交的项
+    outbox.value = outbox.value.filter((op) => !sentKeys.has(opKey(op)))
     lastSyncAt.value = Date.now()
     syncState.value = 'idle'
     retryDelay = MIN_RETRY_MS
     if (outbox.value.length) queueMicrotask(() => void syncNow())
+    if (typeof BroadcastChannel !== 'undefined') channel?.postMessage('synced')
   } catch {
     syncState.value = typeof navigator !== 'undefined' && navigator.onLine === false ? 'offline' : 'error'
     scheduleRetry()
@@ -189,6 +284,7 @@ export async function syncNow(): Promise<void> {
 
 function enqueue(op: Op): void {
   outbox.value = [...outbox.value, op]
+  if (typeof BroadcastChannel !== 'undefined') channel?.postMessage('changed')
   void syncNow()
 }
 
@@ -217,6 +313,9 @@ async function acquireWakeLock(): Promise<void> {
     wakeLock = lock
     lock.addEventListener?.('release', () => {
       if (wakeLock === lock) wakeLock = null
+      // 若计时仍在进行（非主动暂停/结束），自动重新申请屏幕常亮
+      const a = active.value
+      if (a && !a.paused) window.setTimeout(() => void acquireWakeLock(), 1500)
     })
   } catch {
     /* 不支持或被拒绝：忽略，计时不受影响 */
@@ -226,12 +325,14 @@ async function acquireWakeLock(): Promise<void> {
 }
 
 function releaseWakeLock(): void {
+  const l = wakeLock
+  wakeLock = null
+  if (!l) return
   try {
-    void wakeLock?.release()
+    void l.release().catch(() => undefined)
   } catch {
     /* ignore */
   }
-  wakeLock = null
 }
 
 export function remainingMsOf(a: ActiveTimer): number {
@@ -259,7 +360,8 @@ export function startTimer(plannedSec: number, source: 'quick' | 'custom'): void
 export function pauseTimer(): void {
   const a = active.value
   if (!a || a.paused) return
-  a.remainingMs = Math.max(0, a.endAt - Date.now())
+  a.remainingMs = remainingMsOf(a)
+  a.endAt = Date.now() + a.remainingMs
   a.paused = true
   releaseWakeLock()
 }
@@ -286,7 +388,7 @@ function ensureRecorded(): void {
     completed: d.completed,
     evaluation: null,
     device: DEVICE,
-    updatedAt: Date.now()
+    updatedAt: serverNow()
   }
   enqueue({ op: 'upsert', data: s })
 }
@@ -308,7 +410,7 @@ function completeTimer(): void {
     encouragement: pickEncouragement('done')
   }
   ensureRecorded()
-  if (soundOn.value) playChime('done')
+  if (soundOn.value) void playChime('done')
   vibrate([220, 120, 220])
 }
 
@@ -316,7 +418,7 @@ function completeTimer(): void {
 export function endEarly(): void {
   const a = active.value
   if (!a) return
-  const remain = a.paused ? a.remainingMs : Math.max(0, a.endAt - Date.now())
+  const remain = remainingMsOf(a)
   const elapsedMs = Math.max(0, a.plannedSec * 1000 - remain)
   const actualSec = Math.min(a.plannedSec, Math.max(1, Math.round(elapsedMs / 1000)))
   active.value = null
@@ -332,7 +434,7 @@ export function endEarly(): void {
     encouragement: pickEncouragement('rest')
   }
   ensureRecorded()
-  if (soundOn.value) playChime('rest')
+  if (soundOn.value) void playChime('rest')
 }
 
 /** 结束界面点“就选它/先不评价”：保存自评并关闭 */
@@ -347,18 +449,71 @@ export function toggleSound(): void {
   soundOn.value = !soundOn.value
   if (soundOn.value) {
     unlockAudio()
-    playChime('tap')
+    void playChime('tap')
   }
 }
 
-// ---------------------------------------------------------------- 启动
+// ---------------------------------------------------------------- 启动与跨标签同步
 let started = false
-let periodic: number | undefined
+let lastTickSec = -1
+
+function opKey(op: Op): string {
+  return op.op === 'upsert' ? `u:${op.data.id}:${op.data.updatedAt}` : `d:${op.id}:${op.deletedAt}`
+}
+
+/** 合并两个 outbox：按操作指纹去重后按时间戳排序，避免标签页 A 覆盖掉标签页 B 刚写入的待同步操作 */
+function mergeOutboxes(local: Op[], incoming: Op[]): Op[] {
+  const seen = new Set<string>()
+  const merged: Array<{ k: string; ts: number; op: Op }> = []
+  for (const op of [...local, ...incoming]) {
+    const k = opKey(op)
+    if (seen.has(k)) continue
+    seen.add(k)
+    merged.push({ k, ts: op.op === 'upsert' ? op.data.updatedAt : op.deletedAt, op })
+  }
+  merged.sort((a, b) => a.ts - b.ts)
+  return merged.map((m) => m.op)
+}
+
+function onStorage(e: StorageEvent): void {
+  if (e.key === KEY.outbox) {
+    const incoming = readLS<Op[]>(KEY.outbox, [], isOpList)
+    const merged = mergeOutboxes(outbox.value, incoming)
+    if (JSON.stringify(merged) !== JSON.stringify(outbox.value)) {
+      outbox.value = merged
+      void syncNow()
+    }
+  } else if (e.key === KEY.sessions) {
+    const incoming = readLS<Session[]>(KEY.sessions, [], isSessionList)
+    if (JSON.stringify(incoming) !== JSON.stringify(serverSessions.value)) serverSessions.value = incoming
+  } else if (e.key === KEY.active) {
+    const incoming = readLS<ActiveTimer | null>(KEY.active, null, isActiveTimer)
+    if (JSON.stringify(incoming) !== JSON.stringify(active.value)) {
+      active.value = incoming
+      if (incoming && !incoming.paused) void acquireWakeLock()
+      else releaseWakeLock()
+    }
+  } else if (e.key === KEY.done) {
+    const incoming = readLS<PendingDone | null>(KEY.done, null, isPendingDone)
+    if (JSON.stringify(incoming) !== JSON.stringify(pendingDone.value)) pendingDone.value = incoming
+  } else if (e.key === KEY.prefs) {
+    const v = readLS(KEY.prefs, { soundOn: true }, (x) => isRecord(x)).soundOn !== false
+    if (v !== soundOn.value) soundOn.value = v
+  } else if (e.key === KEY.custom) {
+    const v = clampMin(readLS(KEY.custom, 25))
+    if (v !== customMin.value) customMin.value = v
+  }
+}
 
 function loop(): void {
-  nowTick.value = Date.now()
+  const now = Date.now()
+  const sec = Math.floor(now / 1000)
+  if (sec !== lastTickSec) {
+    lastTickSec = sec
+    nowTick.value = now
+  }
   const a = active.value
-  if (a && !a.paused && nowTick.value >= a.endAt) completeTimer()
+  if (a && !a.paused && now >= a.endAt) completeTimer()
 }
 
 export function initStore(): void {
@@ -369,13 +524,38 @@ export function initStore(): void {
   const a = active.value
   if (a && !a.paused && Date.now() >= a.endAt) {
     completeTimer()
+  } else if (a && !a.paused) {
+    void acquireWakeLock()
   }
   if (pendingDone.value && !pendingDone.value.recorded) ensureRecorded()
 
   window.setInterval(loop, 250)
-  periodic = window.setInterval(() => {
+  window.setInterval(() => {
     if (pendingCount.value > 0) void syncNow()
   }, 20000)
+
+  window.addEventListener('storage', onStorage)
+  try {
+    if (typeof BroadcastChannel !== 'undefined') {
+      channel = new BroadcastChannel('lulu-store')
+      channel.addEventListener('message', (ev: MessageEvent) => {
+        if (ev.data === 'changed') {
+          // 另一标签页写入新操作：重新读取合并 outbox（storage 事件也会触发，双保险且幂等）
+          const incoming = readLS<Op[]>(KEY.outbox, [], isOpList)
+          const merged = mergeOutboxes(outbox.value, incoming)
+          if (JSON.stringify(merged) !== JSON.stringify(outbox.value)) outbox.value = merged
+          void syncNow()
+        }
+      })
+    }
+  } catch {
+    channel = null
+  }
+
+  // 首次触摸即尝试解锁 Web Audio，提升后台唤醒/定时结束时铃声可播概率
+  window.addEventListener('pointerdown', () => {
+    if (soundOn.value) unlockAudio()
+  }, { capture: true, passive: true })
 
   window.addEventListener('online', () => void syncNow())
   window.addEventListener('offline', () => {
@@ -384,6 +564,7 @@ export function initStore(): void {
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) return
     nowTick.value = Date.now()
+    lastTickSec = Math.floor(nowTick.value / 1000)
     const cur = active.value
     if (cur && !cur.paused) {
       if (Date.now() >= cur.endAt) completeTimer()
@@ -393,5 +574,4 @@ export function initStore(): void {
   })
 
   void syncNow()
-  if (periodic === undefined) periodic = undefined
 }

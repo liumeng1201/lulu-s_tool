@@ -12,10 +12,12 @@ import {
   pendingDone,
   remainingMsOf,
   soundOn,
+  storageError,
   syncState,
   toggleSound
 } from './lib/store'
 import { fmtClock } from './lib/format'
+import { applySwUpdate, swUpdateReady } from './lib/swUpdate'
 
 initStore()
 
@@ -69,6 +71,10 @@ const pillRemain = computed(() => (active.value ? fmtClock(Math.ceil(remainingMs
       </div>
     </header>
 
+    <p v-if="storageError" class="storage-warn" role="alert">
+      浏览器本机存储空间不足，记录只暂存在当前页面里，请在联网状态下使用以免丢失
+    </p>
+
     <main class="main">
       <template v-if="tab === 'home'">
         <TimerPanel v-if="active" />
@@ -84,6 +90,8 @@ const pillRemain = computed(() => (active.value ? fmtClock(Math.ceil(remainingMs
         <span class="pill-txt">{{ active.paused ? '已暂停 · 回到计时' : '回到计时' }}</span>
       </button>
     </Transition>
+
+    <button v-if="swUpdateReady" type="button" class="sw-pill" @click="applySwUpdate">✨ 有新版本啦，点这里更新</button>
 
     <BottomNav :current="tab" @navigate="tab = $event" />
 
@@ -229,16 +237,43 @@ const pillRemain = computed(() => (active.value ? fmtClock(Math.ceil(remainingMs
   height: 20px;
 }
 
+.storage-warn {
+  flex: 0 0 auto;
+  margin: 4px 14px 0;
+  padding: 8px 14px;
+  border-radius: 14px;
+  background: var(--sun-soft);
+  color: #8a5200;
+  font-size: 12.5px;
+  font-weight: 700;
+  text-align: center;
+  z-index: 25;
+}
+
 .main {
   flex: 1 1 auto;
   min-height: 0;
   position: relative;
-  /* 常规尺寸正好一屏不滚动；极端矮屏兜底时可在导航之上滚动，避免内容被裁切 */
-  overflow-y: auto;
-  -webkit-overflow-scrolling: touch;
-  overscroll-behavior: contain;
+  /* 不在 main 层滚动：滚动职责交给当前页面自身的 .page，消除双层滚动 */
+  overflow: hidden;
   /* 让出一屏底部导航的空间，避免内容被遮挡 */
   padding-bottom: var(--nav-space);
+}
+
+.sw-pill {
+  position: fixed;
+  left: 50%;
+  bottom: calc(var(--nav-space) + 8px);
+  transform: translateX(-50%);
+  z-index: 45;
+  padding: 8px 16px;
+  border-radius: 999px;
+  background: var(--leaf);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 800;
+  box-shadow: 0 6px 16px rgba(51, 150, 103, 0.3);
+  white-space: nowrap;
 }
 
 .pill {
