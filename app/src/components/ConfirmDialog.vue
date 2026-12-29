@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { ref } from 'vue'
+import { useModalFocus } from '../lib/useModalFocus'
 
 const props = withDefaults(
   defineProps<{
@@ -17,64 +18,12 @@ const emit = defineEmits<{ (e: 'confirm'): void; (e: 'cancel'): void }>()
 
 const dlgRef = ref<HTMLElement | null>(null)
 const cancelBtnRef = ref<HTMLButtonElement | null>(null)
-let restoreFocusEl: HTMLElement | null = null
-
-function focusables(): HTMLElement[] {
-  if (!dlgRef.value) return []
-  return Array.from(
-    dlgRef.value.querySelectorAll<HTMLElement>(
-      'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
-    )
-  ).filter((el) => el.offsetParent !== null || el === document.activeElement)
-}
-
-function onKeydown(e: KeyboardEvent): void {
-  if (!props.open) return
-  if (e.key === 'Escape') {
-    e.preventDefault()
-    e.stopPropagation()
-    emit('cancel')
-    return
-  }
-  if (e.key !== 'Tab') return
-  const list = focusables()
-  if (!list.length) {
-    e.preventDefault()
-    return
-  }
-  const first = list[0]
-  const last = list[list.length - 1]
-  const active = document.activeElement as HTMLElement | null
-  if (e.shiftKey) {
-    if (!active || active === first || !dlgRef.value?.contains(active)) {
-      e.preventDefault()
-      last.focus()
-    }
-  } else if (!active || active === last || !dlgRef.value?.contains(active)) {
-    e.preventDefault()
-    first.focus()
-  }
-}
-
-watch(
+useModalFocus(
   () => props.open,
-  (open) => {
-    if (open) {
-      restoreFocusEl = document.activeElement instanceof HTMLElement ? document.activeElement : null
-      window.addEventListener('keydown', onKeydown, true)
-      void nextTick(() => {
-        cancelBtnRef.value?.focus()
-      })
-    } else {
-      window.removeEventListener('keydown', onKeydown, true)
-      const target = restoreFocusEl
-      restoreFocusEl = null
-      if (target && document.contains(target)) void nextTick(() => target.focus())
-    }
-  }
+  dlgRef,
+  cancelBtnRef,
+  () => emit('cancel'),
 )
-
-onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown, true))
 </script>
 
 <template>

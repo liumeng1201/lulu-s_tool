@@ -31,7 +31,16 @@ stop_child() {
 trap 'stop_child; exit 0' TERM INT
 
 cd "$DIR" || exit 1
+# 日志按大小简单轮转（>1MB 切到 .1），防止 supervisor/stdout 日志无限增长
+rotate() {
+  local f="$1"
+  if [ -f "$f" ] && [ "$(wc -c < "$f")" -gt 1048576 ]; then
+    mv -f "$f" "$f.1"
+  fi
+}
 while [ ! -f "$STOPFLAG" ]; do
+  rotate "$LOG"
+  rotate "$DIR/data/lulu-stdout.log"
   start_ts=$(date +%s)
   python3 "$DIR/server.py" >> "$DIR/data/lulu-stdout.log" 2>&1 &
   child=$!

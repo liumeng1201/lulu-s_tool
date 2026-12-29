@@ -2,7 +2,7 @@
 
 给女儿写作业用的番茄钟，以 PWA 网页形式提供接近原生 App 的体验，部署在 Altare 沙箱 `sg-sgp02` 上，公网地址 `https://lulu.altare.bhawk.de5.net`。
 
-> 版本约定：**前端 v1.1.0**（`app/package.json`）、**后端 v0.3.0**（`server/server.py` 的 `VERSION`，`/api/health` 返回后端版本号）。配套变更与历史见 [`CHANGELOG.md`](CHANGELOG.md)，42 项代码审查问题及逐项修复状态见 [`docs/代码审查报告.md`](docs/代码审查报告.md)。
+> 版本约定：**前端 v1.1.1**（`app/package.json`）、**后端 v0.3.1**（`server/server.py` 的 `VERSION`，`/api/health` 返回后端版本号）。配套变更与历史见 [`CHANGELOG.md`](CHANGELOG.md)，第一轮 42 项审查问题及逐项修复状态见 [`docs/代码审查报告.md`](docs/代码审查报告.md)，第二轮残留问题与修复见 [`docs/代码审查报告-第二轮.md`](docs/代码审查报告-第二轮.md)。
 
 ## 功能
 
@@ -25,7 +25,7 @@ CHANGELOG.md                     更新日志（双组件版本说明）
 docs/需求分析与技术选型报告.md   需求拆解 + 技术选型调研
 docs/代码审查报告.md             42 项审查发现、A1–A4 复现证据与逐项修复状态
 docs/screenshots/                实测截图
-server/server.py                 后端 v0.3.0（Python 3.12 标准库 + sqlite3 WAL，零第三方依赖）
+server/server.py                 后端 v0.3.1（Python 3.12 标准库 + sqlite3 WAL，零第三方依赖）
 server/run.sh                    进程看护循环（异常退出自动拉起，正常停止不重启）
 server/start.sh / stop.sh        启停脚本（pidfile + /proc cmdline 校验、等待健康检查、SIGTERM 优雅停机）
 app/                             前端源码（Vue 3 + Vite 5 + TypeScript + vite-plugin-pwa，ESLint 9 + Prettier）
@@ -90,7 +90,7 @@ tests/responsive.mjs             多尺寸/动态视口/横屏/大字体一屏�
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET | `/api/health` | `{ok, service:"lulu", version:"0.3.0", time}`（公开，供看护与探活） |
+| GET | `/api/health` | `{ok, service:"lulu", version:"0.3.1", time}`（公开，供看护与探活） |
 | GET | `/api/sessions` | `{ok, sessions:[...]}`，按 `startedAt DESC, endedAt DESC, seq DESC`，最多 10000 条（受 `LULU_API_KEY` 保护，若启用） |
 | POST | `/api/sync` | 要求 `Content-Type: application/json`。请求 `{ops:[{op:"upsert",data:Session}\|{op:"delete",id,deletedAt}]}`；返回 `{ok, serverTime, result:{applied,deleted,skipped,...}, sessions, deletedIds}`（`deletedIds` 为最近墓碑 id，供客户端移除已被其他设备删除的本地缓存） |
 | OPTIONS | `/api/*` | 204，不输出 `Access-Control-Allow-Origin`（仅允许同源浏览器调用） |

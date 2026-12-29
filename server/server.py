@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""LuLu 番茄钟 后端服务 (v0.3.0)
+"""LuLu 番茄钟 后端服务 (v0.3.1)
 
 零第三方依赖：Python 3.12+ 标准库（http.server + sqlite3）。
 职责：
@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import hmac
+import gzip
 import json
 import logging
 import os
@@ -39,7 +40,7 @@ BACKUP_DIR = Path(os.environ.get("LULU_BACKUP", str(ROOT / "backup")))
 DB_PATH = DATA_DIR / "lulu.db"
 HOST = os.environ.get("LULU_HOST", "127.0.0.1")
 PORT = int(os.environ.get("LULU_PORT", "12180"))
-VERSION = "0.3.0"
+VERSION = "0.3.1"
 
 MAX_BODY = 512 * 1024  # 单次请求体上限 512KB
 MAX_OPS = 300  # 单次同步操作数上限
@@ -60,6 +61,8 @@ RATE_MAX_SYNC_PER_WINDOW = int(os.environ.get("LULU_RATE_LIMIT_PER_MIN", "180"))
 
 API_KEY = os.environ.get("LULU_API_KEY", "").strip()
 TEST_MODE = os.environ.get("LULU_TEST_MODE") == "1"
+# 是否信任 CF-Connecting-IP 作为限流来源（经 Cloudflare 部署时开启；直连 nginx 可伪造该头，关闭后改用 X-Real-IP/对端 IP）
+TRUST_CF_HEADER = os.environ.get("LULU_TRUST_CF_HEADER", "1") == "1"
 
 MIME = {
     ".html": "text/html; charset=utf-8",
@@ -306,6 +309,11 @@ class Store:
                         if ts < MIN_VALID_TS:
                             ts = now_ms
                         ts = clamp_ts(ts, now_ms)
+                        # 删除语义统一：墓碑时间不早于会话现有 updated_at，保证写墓碑的同时删净会话行，
+                        # 避免"sessions 仍返回该行而 deletedIds 又含它"的自相矛盾
+                        existing = cur.execute("SELECT updated_at FROM sessions WHERE id=?", (sid,)).fetchone()
+                        if existing is not None:
+                            ts = max(ts, existing["updated_at"])
                         seq = self._next_seq_locked(cur)
                         cur.execute(
                             "INSERT INTO tombstones(id, deleted_at, seq) VALUES(?, ?, ?) "
@@ -388,6 +396,7 @@ class Store:
         """每天第一次写入前生成快照（文件名按当天日期），当日已存在则不覆盖。"""
         try:
             BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+            os.chmod(BACKUP_DIR, 0o700)
             target = BACKUP_DIR / ("lulu-%s.db" % time.strftime("%Y%m%d", time.localtime(now_ms / 1000)))
             if not target.exists():
                 self._snapshot_locked(target)
@@ -473,12 +482,17 @@ CSP = (
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "lulu/" + VERSION
+    server_version = "lulu"
+    sys_version = ""
     protocol_version = "HTTP/1.1"
 
     def setup(self) -> None:
         super().setup()
         self.connection.settimeout(REQUEST_TIMEOUT_SEC)
+
+    def version_string(self) -> str:
+        # 不暴露版本号，也避免 sys_version 为空时留下尾空格
+        return self.server_version
 
     # ---- 日志与通用头 ----
     def log_message(self, fmt: str, *args) -> None:
@@ -515,9 +529,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def _client_ip(self) -> str:
         # 只信 Cloudflare 与 nginx 显式传递的真实来源头，避免客户端随意伪造 XFF 绕过限流
-        cf = self.headers.get("CF-Connecting-IP")
-        if cf:
-            return cf.strip()
+        if TRUST_CF_HEADER:
+            cf = self.headers.get("CF-Connecting-IP")
+            if cf:
+                return cf.strip()
         rip = self.headers.get("X-Real-IP")
         if rip:
             return rip.strip()
@@ -540,6 +555,11 @@ class Handler(BaseHTTPRequestHandler):
         body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
+        # 较大的 JSON（如全量会话列表）gzip 压缩，节省移动网络/弱服务器带宽
+        if len(body) > 1024 and "gzip" in (self.headers.get("Accept-Encoding") or ""):
+            body = gzip.compress(body)
+            self.send_header("Content-Encoding", "gzip")
+            self.send_header("Vary", "Accept-Encoding")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         if extra_headers:
@@ -560,6 +580,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_response(HTTPStatus.NOT_MODIFIED)
                 self.send_header("ETag", etag)
                 self.send_header("Cache-Control", cache)
+                if self.close_connection:
+                    self.send_header("Connection", "close")
                 self.end_headers()
                 return
             data = path.read_bytes()
@@ -744,7 +766,11 @@ class Server(ThreadingHTTPServer):
 
     def process_request(self, request, client_address) -> None:
         if not self._slots.acquire(blocking=False):
-            # 并发已满：关闭新连接，保护弱服务器
+            # 并发已满：回明确 503 再关闭，便于客户端退避（而非静默重置连接）
+            try:
+                request.sendall(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            except OSError:
+                pass
             request.close()
             return
         try:

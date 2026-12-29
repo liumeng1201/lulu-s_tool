@@ -30,6 +30,10 @@ jobs:
         working-directory: app
         run: npm run lint
 
+      - name: Prettier format check
+        working-directory: app
+        run: npm run format:check
+
       - name: Audit production dependencies (zero runtime deps besides vue)
         working-directory: app
         run: npm audit --omit=dev

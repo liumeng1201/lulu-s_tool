@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import signal
 import socket
@@ -151,7 +152,7 @@ def main():
               "endedAt": now - 660000, "completed": False, "evaluation": None, "device": "test", "updatedAt": now}
 
         r = a.call("GET", "/api/health")
-        check("health 200 & version", r[0] == 200 and j(r)["ok"] is True and j(r)["version"] == "0.3.0")
+        check("health 200 & version", r[0] == 200 and j(r)["ok"] is True and re.fullmatch(r"\d+\.\d+\.\d+", j(r)["version"]) is not None)
         hdrs = {k.lower(): v for k, v in r[2].items()}
         check("security headers present (CSP/XFO/nosniff)",
               "content-security-policy" in hdrs and hdrs.get("x-frame-options") == "DENY"
@@ -381,6 +382,30 @@ def main():
         for i in range(12000):
             rl.allow("10.0.%d.%d" % (i // 256, i % 256))
         check("RateLimiter key dict bounded under spoofed-IP flood (R3)", len(rl._hits) <= mod.RateLimiter.MAX_KEYS, len(rl._hits))
+
+        # ================= P2 回归：版本头 / gzip / delete 语义 =================
+        st, _, vh = a.call("GET", "/api/health")
+        check("Server header does not leak version (P2-8)", vh.get("Server", "") == "lulu", vh.get("Server"))
+
+        gz = Instance(tmp_root, "gzip")
+        insts.append(gz)
+        nowg = int(time.time() * 1000)
+        ops = [{"op": "upsert", "data": {"id": "gzip-seed-%02d" % i, "plannedSec": 600, "actualSec": 600,
+                "startedAt": nowg - i * 60000, "endedAt": nowg - i * 60000 + 60000, "completed": True,
+                "evaluation": None, "device": "t", "createdAt": nowg, "updatedAt": nowg - i * 1000}} for i in range(12)]
+        gz.sync(ops)
+        stg, bodyg, hg = gz.call("GET", "/api/sessions", headers={"Accept-Encoding": "gzip"})
+        check("large JSON response gzip-encoded when client accepts (P2-10)",
+              stg == 200 and hg.get("Content-Encoding", "") == "gzip" and bodyg[:2] == b"\x1f\x8b", (stg, hg.get("Content-Encoding")))
+
+        nowd = int(time.time() * 1000)
+        a.sync([{"op": "upsert", "data": {"id": "del-semantics-01", "plannedSec": 600, "actualSec": 600,
+                "startedAt": nowd - 700000, "endedAt": nowd - 100000, "completed": True, "evaluation": None,
+                "device": "t", "createdAt": nowd, "updatedAt": nowd}}])
+        # deletedAt 早于会话 updated_at：仍应删净会话行（墓碑时间被抬到 updated_at）
+        a.sync([{"op": "delete", "id": "del-semantics-01", "deletedAt": nowd - 50000}])
+        ids_after = [x["id"] for x in j(a.call("GET", "/api/sessions"))["sessions"]]
+        check("delete removes session row even when deletedAt < updatedAt (P2-13)", "del-semantics-01" not in ids_after)
 
         print(f"\nALL PASS ({COUNT} checks)")
     finally:

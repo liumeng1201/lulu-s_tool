@@ -5,9 +5,18 @@ import EvalPicker from '../components/EvalPicker.vue'
 import { finishEvaluation, pendingDone, soundOn } from '../lib/store'
 import { playChime, unlockAudio, vibrate } from '../lib/sound'
 import { fmtMinutes } from '../lib/format'
+import { useModalFocus } from '../lib/useModalFocus'
 
 const score = ref<number | null>(null)
 const d = computed(() => pendingDone.value)
+const doneRef = ref<HTMLElement | null>(null)
+const skipBtnRef = ref<HTMLButtonElement | null>(null)
+useModalFocus(
+  () => !!pendingDone.value,
+  doneRef,
+  skipBtnRef,
+  () => skip(),
+)
 
 const COLORS = ['#FF6F61', '#FFB83E', '#4FBE86', '#5BA9EE', '#9A7DF2', '#FF8FA3']
 const confetti = Array.from({ length: 18 }, (_, i) => ({
@@ -43,7 +52,7 @@ function replayChime(): void {
 </script>
 
 <template>
-  <div v-if="d" class="done" role="dialog" aria-modal="true" aria-label="计时结束">
+  <div v-if="d" ref="doneRef" class="done" role="dialog" aria-modal="true" aria-label="计时结束">
     <div class="confetti" aria-hidden="true">
       <i
         v-for="(c, i) in confetti"
@@ -83,7 +92,7 @@ function replayChime(): void {
       </div>
 
       <button type="button" class="btn btn-primary done-btn" :disabled="score === null" @click="submit">就选它！</button>
-      <button type="button" class="btn btn-ghost" @click="skip">先不评价</button>
+      <button type="button" class="btn btn-ghost" ref="skipBtnRef" @click="skip">先不评价</button>
     </div>
   </div>
 </template>

@@ -123,6 +123,9 @@ function detectDevice(): string {
 
 const DEVICE = detectDevice()
 
+/** 本地会话缓存上限（超出只保留最近 N 条，防 localStorage 配额撑满） */
+const MAX_LOCAL_SESSIONS = 2000
+
 // ---------------------------------------------------------------- 状态
 /** 服务端已知的会话（本地缓存，离线时也能看历史） */
 const serverSessions = ref<Session[]>(readListLS<Session>(KEY.sessions, isSession))
@@ -135,6 +138,8 @@ export const active = ref<ActiveTimer | null>(readLS<ActiveTimer | null>(KEY.act
 export const pendingDone = ref<PendingDone | null>(readLS<PendingDone | null>(KEY.done, null, isPendingDone))
 /** 秒级跳动的“当前时间”，驱动倒计时与统计重绘（避免 4 次/秒无效重算） */
 export const nowTick = ref(Date.now())
+/** 仅在跨天时跳动的“当日零点”，驱动按天统计/分组，避免每秒 O(n) 重算 */
+export const dayTick = ref(startOfDay(Date.now()))
 /** 自定义计时的分钟数（记住上次的选择） */
 export const customMin = ref<number>(clampMin(readLS(KEY.custom, 25)))
 
@@ -172,7 +177,6 @@ export const sessions = computed<Session[]>(() => {
 export const pendingCount = computed(() => outbox.value.length)
 
 function statsSince(from: number) {
-  void nowTick.value // 订阅秒级时钟，跨日/跨周自动刷新统计
   const now = Date.now()
   const list = sessions.value.filter((s) => s.startedAt >= from && s.startedAt <= now)
   let focusSec = 0
@@ -184,8 +188,8 @@ function statsSince(from: number) {
   return { count: list.length, completed, focusSec }
 }
 
-export const todayStats = computed(() => statsSince(startOfDay(nowTick.value)))
-export const weekStats = computed(() => statsSince(startOfWeek(nowTick.value)))
+export const todayStats = computed(() => statsSince(dayTick.value))
+export const weekStats = computed(() => statsSince(startOfWeek(dayTick.value)))
 
 // ---------------------------------------------------------------- 同步
 const SYNC_TIMEOUT_MS = 10000
@@ -220,7 +224,28 @@ function scheduleRetry(): void {
   retryDelay = Math.min(MAX_RETRY_MS, retryDelay * 2)
 }
 
+/** 跨标签同步选主：同一时刻只让一个标签页真正发起 sync，其余标签靠 storage 事件更新，避免重复提交 */
 export async function syncNow(): Promise<void> {
+  const locks = (
+    navigator as Navigator & {
+      locks?: { request: (n: string, o: { ifAvailable: boolean }, cb: (l: unknown) => Promise<void>) => Promise<void> }
+    }
+  ).locks
+  if (locks?.request) {
+    try {
+      await locks.request('lulu-sync', { ifAvailable: true }, async (lock) => {
+        if (!lock) return // 已有其它标签在同步
+        await doSync()
+      })
+      return
+    } catch {
+      /* locks 不可用/被拒：回退直接同步 */
+    }
+  }
+  await doSync()
+}
+
+async function doSync(): Promise<void> {
   if (syncing) return
   if (retryTimer !== undefined) {
     window.clearTimeout(retryTimer)
@@ -279,7 +304,6 @@ export async function syncNow(): Promise<void> {
     syncState.value = 'idle'
     retryDelay = MIN_RETRY_MS
     if (outbox.value.length) queueMicrotask(() => void syncNow())
-    if (typeof BroadcastChannel !== 'undefined') channel?.postMessage('synced')
   } catch {
     syncState.value = typeof navigator !== 'undefined' && navigator.onLine === false ? 'offline' : 'error'
     scheduleRetry()
@@ -415,12 +439,12 @@ export function startTimer(plannedSec: number, source: 'quick' | 'custom'): void
 export function pauseTimer(): void {
   const a = active.value
   if (!a || a.paused) return
-  a.remainingMs = remainingMsOf(a)
   const now = Date.now()
-  a.endAt = now + a.remainingMs
-  a.paused = true
   nowTick.value = now
   lastTickSec = Math.floor(now / 1000)
+  a.remainingMs = remainingMsOf(a)
+  a.endAt = now + a.remainingMs
+  a.paused = true
   clearEndTimeout()
   releaseWakeLock()
 }
@@ -483,6 +507,8 @@ function completeTimer(): void {
 export function endEarly(): void {
   const a = active.value
   if (!a) return
+  nowTick.value = Date.now()
+  lastTickSec = Math.floor(nowTick.value / 1000)
   const remain = remainingMsOf(a)
   const elapsedMs = Math.max(0, a.plannedSec * 1000 - remain)
   const actualSec = Math.min(a.plannedSec, Math.max(1, Math.round(elapsedMs / 1000)))
@@ -539,7 +565,13 @@ function mergeServerSessions(local: Session[], incoming: Session[], deletedIds?:
     const cur = map.get(s.id)
     if (!cur || s.updatedAt >= cur.updatedAt) map.set(s.id, s)
   }
-  return [...map.values()]
+  let out = [...map.values()]
+  // 本地缓存只保留最近 N 条，防止 localStorage 配额被长期累积撑满（outbox 不受此限制）
+  if (out.length > MAX_LOCAL_SESSIONS) {
+    out.sort((a, b) => b.startedAt - a.startedAt)
+    out = out.slice(0, MAX_LOCAL_SESSIONS)
+  }
+  return out
 }
 
 /** 合并两个 outbox：按操作指纹去重后按时间戳排序，避免标签页 A 覆盖掉标签页 B 刚写入的待同步操作 */
@@ -600,6 +632,8 @@ function loop(): void {
     lastTickSec = sec
     nowTick.value = now
   }
+  const day = startOfDay(now)
+  if (day !== dayTick.value) dayTick.value = day
   const a = active.value
   if (a && !a.paused && now >= a.endAt) completeTimer()
 }

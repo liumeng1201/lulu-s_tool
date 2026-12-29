@@ -5,7 +5,7 @@ set -euo pipefail
 
 REMOTE=/opt/lulu
 mkdir -p "$REMOTE/web" "$REMOTE/data" "$REMOTE/backup"
-chmod 700 "$REMOTE/data"
+chmod 700 "$REMOTE/data" "$REMOTE/backup"
 if [ -f "$REMOTE/.env" ]; then chmod 600 "$REMOTE/.env"; fi
 
 # 1. nginx 分发表（幂等补丁脚本；如不存在则跳过）

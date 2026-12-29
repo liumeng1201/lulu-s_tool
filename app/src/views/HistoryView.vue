@@ -3,7 +3,7 @@ import { computed, ref } from 'vue'
 import Mascot from '../components/Mascot.vue'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import EvalPicker from '../components/EvalPicker.vue'
-import { deleteSession, nowTick, pendingCount, sessions, setEvaluation, syncState, todayStats, weekStats } from '../lib/store'
+import { deleteSession, dayTick, pendingCount, sessions, setEvaluation, syncState, todayStats, weekStats } from '../lib/store'
 import { fmtDayLabel, fmtDuration, fmtMinutes, fmtTimeOfDay, startOfDay } from '../lib/format'
 import { EVAL_MAP } from '../lib/eval'
 import type { Session } from '../types'
@@ -30,7 +30,7 @@ const filtered = computed(() => {
 })
 
 const groups = computed(() => {
-  void nowTick.value // 跨午夜自动刷新“今天 / 昨天”分组标题
+  void dayTick.value // 跨午夜自动刷新“今天 / 昨天”分组标题（按天触发，避免每秒重算）
   const out: Array<{ key: number; label: string; items: Session[] }> = []
   for (const s of filtered.value) {
     const key = startOfDay(s.startedAt)

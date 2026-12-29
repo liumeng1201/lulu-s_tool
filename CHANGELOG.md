@@ -1,10 +1,40 @@
 # 更新日志（CHANGELOG）
 
 本项目采用双组件版本号：
-- **前端版本**（`app/package.json`）：当前 **v1.1.0**
-- **后端版本**（`server/server.py` 的 `VERSION`，`/api/health` 返回）：当前 **v0.3.0**
+- **前端版本**（`app/package.json`）：当前 **v1.1.1**
+- **后端版本**（`server/server.py` 的 `VERSION`，`/api/health` 返回）：当前 **v0.3.1**
 
 两者独立演进，部署时保持兼容（同一提交的前后端配套发布）。
+
+## 2026-12-30 — 前端 v1.1.1 / 后端 v0.3.1（第二轮审查修复：数据 resilience、后台提醒可靠性、打磨）
+
+对应 `docs/代码审查报告-第二轮.md` 的 P1×5 + P2×14，按三批实施：
+
+### 批次一（数据 resilience + 资源边界）
+- 跨标签 `sessions` 缓存由"整表替换"改为与 sync 共用的 `mergeServerSessions` 合并（按 `updatedAt` 取新、保留本地独有项、依墓碑剔除），不再因另一标签较贫乏缓存而丢本地历史（R1 回归）。
+- 列表型 localStorage 读取改逐元素过滤（`readListLS`），混入个别坏元素只丢坏元素、保留好记录/好操作，不再"全有或全无"连坐（R2 回归）。
+- `RateLimiter` 改有界 LRU（上限 4096 key）+ 每 key 滑动窗口，伪造来源洪水下字典不再无界增长（R3 回归）。
+- `GET /api/sessions` 纳入独立限流（`LULU_RATE_LIMIT_GET_PER_MIN`，默认 60/min），防匿名高频拉全量列表。
+
+### 批次二（后台到点提醒可靠性）
+- 为当前计时挂精确到 `endAt` 的 `setTimeout`（开始/继续/恢复/跨标签同步时 arm，暂停/结束时 clear），比 250ms 轮询更准。
+- 新增 `focus` / `pageshow` 与 `visibilitychange` 统一的回前台补判：隐藏期间被节流的到点判定在回到前台/获得焦点时立即结算。
+- 开始计时时 opportunistic 请求系统通知权限；隐藏态到点用 `Notification` 兜底提醒（需用户授权）。真机验收清单补"后台/锁屏到点"项。
+
+### 批次三（P2 打磨与一致性）
+- 暂停/提前结束先刷新 `nowTick` 再算剩余，消除 ≤1s 偏差。
+- 抽 `useModalFocus` composable（焦点初始/Tab 循环/Esc/关闭恢复），`ConfirmDialog` 与 `DoneView` 共用；DoneView 补齐模态焦点管理。
+- 同步用 `navigator.locks` 选主（ifAvailable），同一时刻仅一个标签真正发起 sync；移除无接收方的 `'synced'` 死消息。
+- 本地会话缓存上限 2000 条（超出保留最近），防 localStorage 配额撑满；outbox 不受限。
+- 统计/历史分组改订阅仅跨天跳动的 `dayTick`，不再每秒 O(n) 重算。
+- `run.sh` supervisor/stdout 日志 >1MB 简单轮转；`backup/` 目录 chmod 700（bootstrap 与写备份时）。
+- `Server` 头不再泄露版本（`version_string` 覆写）；新增 `LULU_TRUST_CF_HEADER` 开关控制是否信任 `CF-Connecting-IP`。
+- 并发满时回明确 503 再关连接（而非静默重置）；较大 JSON 响应 gzip + `Vary: Accept-Encoding`。
+- delete 语义统一：墓碑时间不早于会话 `updated_at`，写墓碑同时删净会话行，消除 sessions/deletedIds 自相矛盾。
+- 304 响应补 `Connection: close`（当已置位）；`index.html` 补 `noscript` 与 `format-detection`；CI 增加 `format:check`。
+
+### 验证
+- `test_api.py` 58/58、`test_format.mjs` 6/6、`e2e.mjs` 42/42、`responsive.mjs` 26/26、ESLint/Prettier/构建/shell 语法全通过。
 
 ## 2026-12-29 — 前端 v1.1.0 / 后端 v0.3.0（安全、同步可靠性、多标签一致性与工程化大修）
 
