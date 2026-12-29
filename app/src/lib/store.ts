@@ -346,6 +346,50 @@ export function remainingMsOf(a: ActiveTimer): number {
   return a.paused ? a.remainingMs : Math.max(0, a.endAt - nowTick.value)
 }
 
+// ---- 到点精确触发 + 系统通知兜底（提升后台/隐藏态提醒及时性） ----
+let endTimer: number | undefined
+
+function clearEndTimeout(): void {
+  if (endTimer !== undefined) {
+    window.clearTimeout(endTimer)
+    endTimer = undefined
+  }
+}
+
+/** 为当前计时挂一个精确到 endAt 的定时器；隐藏时虽被节流，但恢复/到点即触发，比 250ms 轮询更准 */
+function armEndTimeout(): void {
+  clearEndTimeout()
+  const a = active.value
+  if (!a || a.paused) return
+  const delay = Math.max(0, a.endAt - Date.now())
+  endTimer = window.setTimeout(() => {
+    endTimer = undefined
+    const cur = active.value
+    if (cur && !cur.paused && Date.now() >= cur.endAt) completeTimer()
+  }, delay)
+}
+
+function requestNotifyPermission(): void {
+  try {
+    if (typeof Notification === 'undefined') return
+    if (Notification.permission === 'default') void Notification.requestPermission().catch(() => undefined)
+  } catch {
+    /* 不支持/被拒：忽略 */
+  }
+}
+
+/** 页面隐藏时到点：用系统通知兜底提醒（需用户已授权） */
+function maybeNotify(title: string, body: string): void {
+  try {
+    if (typeof Notification === 'undefined') return
+    if (Notification.permission !== 'granted') return
+    if (!document.hidden) return
+    new Notification(title, { body, tag: 'lulu-timer', icon: '/icons/icon-192.png' })
+  } catch {
+    /* ignore */
+  }
+}
+
 export function startTimer(plannedSec: number, source: 'quick' | 'custom'): void {
   if (active.value) return
   unlockAudio()
@@ -364,6 +408,8 @@ export function startTimer(plannedSec: number, source: 'quick' | 'custom'): void
   nowTick.value = t0
   lastTickSec = Math.floor(t0 / 1000)
   void acquireWakeLock()
+  armEndTimeout()
+  requestNotifyPermission()
 }
 
 export function pauseTimer(): void {
@@ -375,6 +421,7 @@ export function pauseTimer(): void {
   a.paused = true
   nowTick.value = now
   lastTickSec = Math.floor(now / 1000)
+  clearEndTimeout()
   releaseWakeLock()
 }
 
@@ -388,6 +435,7 @@ export function resumeTimer(): void {
   nowTick.value = now
   lastTickSec = Math.floor(now / 1000)
   void acquireWakeLock()
+  armEndTimeout()
 }
 
 function ensureRecorded(): void {
@@ -412,6 +460,7 @@ function ensureRecorded(): void {
 function completeTimer(): void {
   const a = active.value
   if (!a) return
+  clearEndTimeout()
   active.value = null
   releaseWakeLock()
   pendingDone.value = {
@@ -427,6 +476,7 @@ function completeTimer(): void {
   ensureRecorded()
   if (soundOn.value) void playChime('done')
   vibrate([220, 120, 220])
+  maybeNotify('叮咚！完成啦！', '专注结束，回来看看收获吧～')
 }
 
 /** 提前结束（调用方必须先让用户二次确认） */
@@ -436,6 +486,7 @@ export function endEarly(): void {
   const remain = remainingMsOf(a)
   const elapsedMs = Math.max(0, a.plannedSec * 1000 - remain)
   const actualSec = Math.min(a.plannedSec, Math.max(1, Math.round(elapsedMs / 1000)))
+  clearEndTimeout()
   active.value = null
   releaseWakeLock()
   pendingDone.value = {
@@ -522,8 +573,13 @@ function onStorage(e: StorageEvent): void {
     const incoming = readLS<ActiveTimer | null>(KEY.active, null, isActiveTimer)
     if (JSON.stringify(incoming) !== JSON.stringify(active.value)) {
       active.value = incoming
-      if (incoming && !incoming.paused) void acquireWakeLock()
-      else releaseWakeLock()
+      if (incoming && !incoming.paused) {
+        void acquireWakeLock()
+        armEndTimeout()
+      } else {
+        clearEndTimeout()
+        releaseWakeLock()
+      }
     }
   } else if (e.key === KEY.done) {
     const incoming = readLS<PendingDone | null>(KEY.done, null, isPendingDone)
@@ -558,6 +614,7 @@ export function initStore(): void {
     completeTimer()
   } else if (a && !a.paused) {
     void acquireWakeLock()
+    armEndTimeout()
   }
   if (pendingDone.value && !pendingDone.value.recorded) ensureRecorded()
 
@@ -597,17 +654,25 @@ export function initStore(): void {
   window.addEventListener('offline', () => {
     if (syncState.value === 'idle') syncState.value = 'offline'
   })
-  document.addEventListener('visibilitychange', () => {
-    if (document.hidden) return
+  // 回到前台/获得焦点/页面恢复时立即补判到点（隐藏期间定时器被节流，靠这里及时结算）
+  const onResume = (): void => {
     nowTick.value = Date.now()
     lastTickSec = Math.floor(nowTick.value / 1000)
     const cur = active.value
     if (cur && !cur.paused) {
       if (Date.now() >= cur.endAt) completeTimer()
-      else void acquireWakeLock()
+      else {
+        void acquireWakeLock()
+        armEndTimeout()
+      }
     }
     void syncNow()
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) onResume()
   })
+  window.addEventListener('focus', onResume)
+  window.addEventListener('pageshow', onResume)
 
   void syncNow()
 }

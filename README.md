@@ -170,3 +170,4 @@ bash "$ALT" run "curl -fsS -H 'X-Forwarded-Host: lulu.altare.bhawk.de5.net' http
   2. 锁屏或切后台几分钟后到点：Web Audio 铃声音量（iPad 静音拨片/专注模式可能静音 Web Audio，需确认媒体音量）与 Wake Lock 是否持续。
   3. 手机系统键盘弹出/输入法切换时的显示（本 App 无文本输入框，仅历史补评点击按钮，无键盘遮挡场景）。
   4. 若使用了 Cloudflare 区域级"浏览器缓存 TTL"把 `sw.js` 覆盖为 `max-age=14400`：源站已对 `sw.js` 返回 `Cache-Control: no-cache`；如边缘仍改写浏览器缓存时间，可在 Cloudflare 控制台「Rules → Cache Rules」为 `lulu.altare.bhawk.de5.net/sw.js` 加一条 `Bypass cache` 规则，让 Service Worker 脚本更新更即时（前端已有 30 分钟定时与回前台主动 `registration.update()` 兜底）。
+  5. **后台/锁屏到点提醒**：开始计时时会请求系统通知权限（仅首次、需用户同意）。切到其它应用或锁屏后，页面定时器会被浏览器节流；本 App 已用"精确到点定时器 + 回前台/获得焦点立即补判 + 隐藏态系统通知"三重兜底。请真机确认：切后台超过计时时长后，回到页面是否立即显示完成页；授权通知后隐藏态到点是否弹出系统通知。若系统彻底杀死页面（非后台），则仍无法提醒（需二期 Web Push）。

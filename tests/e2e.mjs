@@ -696,6 +696,20 @@ try {
   await evalIn(s, `window.dispatchEvent(new Event('online'))`)
   await sleep(1200)
 
+  // 8) 第二轮 P1-5 回归：隐藏/后台期间到点被节流，回到前台(focus)应立即结算完成
+  const slp2 = await newPage(BASE + '/', { preload: SLEEP_CLOCK })
+  const s2 = slp2.sessionId
+  await setRange(s2, 1)
+  await clickText(s2, '开始专注')
+  await sleep(400)
+  await evalIn(s2, `window.__sleepOffset = 65000`)
+  await evalIn(s2, `window.dispatchEvent(new Event('focus'))`)
+  await sleep(600)
+  const focusTxt = await textOf(s2)
+  check('background resume: focus event settles overdue timer immediately (P1-5)', focusTxt.includes('叮咚！完成啦'), focusTxt.slice(0, 120))
+  await clickText(s2, '先不评价')
+  await closePage(slp2)
+
   console.log(`\nRESULT pass=${pass} fail=${fail}`)
   process.exitCode = fail ? 1 : 0
 } catch (e) {
