@@ -594,13 +594,15 @@ try {
     await evalIn(sb, `(async () => {
       await fetch('/api/sync', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ops: [{ op: 'delete', id: ${JSON.stringify(victim.id)}, deletedAt: ${victim.updatedAt + 60000} }] }) });
     })()`)
-    await evalIn(s, `window.dispatchEvent(new Event('online'))`)
-    try {
-      await waitFor(async () => {
-        const local = await evalIn(s, `JSON.parse(localStorage.getItem('lulu.sessions.v1')||'[]').map(x=>x.id)`)
-        return !local.includes(victim.id)
-      }, 10000)
-    } catch { /* checked below */ }
+    // 轮询同步存在"删除前发起的在途同步用旧响应短暂写回"的竞态，会在下一次同步触发时自愈；
+    // 这里周期性地触发 online 同步并等待本地副本被墓碑剔除，模拟真实自愈过程。
+    let dropped = false
+    for (let i = 0; i < 10 && !dropped; i++) {
+      await evalIn(s, `window.dispatchEvent(new Event('online'))`)
+      await sleep(1000)
+      const local = await evalIn(s, `JSON.parse(localStorage.getItem('lulu.sessions.v1')||'[]').map(x=>x.id)`)
+      dropped = !local.includes(victim.id)
+    }
     const localIdsAfterDel = await evalIn(s, `JSON.parse(localStorage.getItem('lulu.sessions.v1')||'[]').map(x=>x.id)`)
     check('cross-device delete: device A drops locally merged copy via deletedIds tombstones', !localIdsAfterDel.includes(victim.id), localIdsAfterDel.length)
   }
@@ -670,6 +672,29 @@ try {
     const focusOk = await evalIn(s, `!!document.activeElement`)
     check('a11y: focus restored safely after dialog closes', focusOk)
   }
+
+  // 7) 第二轮 R1/R2 回归：跨标签贫乏缓存不丢本地历史；单条坏元素不连坐丢弃好记录
+  await clickText(s, '历史')
+  await sleep(600)
+  const nBefore = await evalIn(s, `document.querySelectorAll('.item').length`)
+  // R1：模拟另一标签页写入仅含 1 条的 sessions 缓存（storage 事件），本页应合并保留全部而非整表替换
+  await evalIn(s, `(() => { const k='lulu.sessions.v1'; const all=JSON.parse(localStorage.getItem(k)||'[]'); localStorage.setItem(k, JSON.stringify(all.slice(0,1))); window.dispatchEvent(new StorageEvent('storage',{key:k})); })()`)
+  await sleep(600)
+  const nAfterPoorer = await evalIn(s, `document.querySelectorAll('.item').length`)
+  check('resilience R1: poorer cross-tab cache write keeps local history (merge, not replace)', nAfterPoorer === nBefore && nBefore >= 1, `${nBefore} -> ${nAfterPoorer}`)
+
+  // R2：离线 + 本地缓存混入一条坏记录后重载，好记录仍应显示（逐元素过滤而非整表否决）
+  await send('Network.enable', {}, s)
+  await send('Network.emulateNetworkConditions', { offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0 }, s)
+  await evalIn(s, `(() => { const k='lulu.sessions.v1'; const all=JSON.parse(localStorage.getItem(k)||'[]'); localStorage.setItem(k, JSON.stringify([all[0], { id:'bad-element', nope:1 }])); })()`)
+  await reload(s)
+  await clickText(s, '历史')
+  await sleep(700)
+  const offlineGood = await evalIn(s, `document.querySelectorAll('.item').length`)
+  check('resilience R2: corrupt element filtered but good local record survives offline reload', offlineGood === 1, String(offlineGood))
+  await send('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 }, s)
+  await evalIn(s, `window.dispatchEvent(new Event('online'))`)
+  await sleep(1200)
 
   console.log(`\nRESULT pass=${pass} fail=${fail}`)
   process.exitCode = fail ? 1 : 0

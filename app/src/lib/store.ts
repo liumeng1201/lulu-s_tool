@@ -28,6 +28,19 @@ function readLS<T>(key: string, fallback: T, isValid?: (v: unknown) => boolean):
   }
 }
 
+/** 列表型存储逐元素过滤：混入个别坏元素时只丢坏元素、保留好元素，避免"全有或全无"连坐丢数据 */
+function readListLS<T>(key: string, itemValid: (v: unknown) => boolean): T[] {
+  try {
+    const raw = localStorage.getItem(key)
+    if (!raw) return []
+    const parsed = JSON.parse(raw) as unknown
+    if (!Array.isArray(parsed)) return []
+    return parsed.filter(itemValid) as T[]
+  } catch {
+    return []
+  }
+}
+
 function writeLS(key: string, val: unknown): void {
   try {
     localStorage.setItem(key, JSON.stringify(val))
@@ -64,19 +77,11 @@ function isSession(v: unknown): v is Session {
   )
 }
 
-function isSessionList(v: unknown): v is Session[] {
-  return Array.isArray(v) && v.every(isSession)
-}
-
 function isOp(v: unknown): v is Op {
   if (!isRecord(v)) return false
   if (v.op === 'upsert') return isSession(v.data)
   if (v.op === 'delete') return isValidId(v.id) && typeof v.deletedAt === 'number'
   return false
-}
-
-function isOpList(v: unknown): v is Op[] {
-  return Array.isArray(v) && v.every(isOp)
 }
 
 function isActiveTimer(v: unknown): v is ActiveTimer | null {
@@ -120,9 +125,9 @@ const DEVICE = detectDevice()
 
 // ---------------------------------------------------------------- 状态
 /** 服务端已知的会话（本地缓存，离线时也能看历史） */
-const serverSessions = ref<Session[]>(readLS(KEY.sessions, [], isSessionList))
+const serverSessions = ref<Session[]>(readListLS<Session>(KEY.sessions, isSession))
 /** 待同步操作队列（离线时累积，联网后按序提交） */
-const outbox = ref<Op[]>(readLS(KEY.outbox, [], isOpList))
+const outbox = ref<Op[]>(readListLS<Op>(KEY.outbox, isOp))
 export const syncState = ref<SyncState>('idle')
 export const lastSyncAt = ref(0)
 export const soundOn = ref<boolean>(readLS(KEY.prefs, { soundOn: true }, (v) => isRecord(v)).soundOn !== false)
@@ -263,16 +268,11 @@ export async function syncNow(): Promise<void> {
     }
     // 合并而非直接替换：即使服务端有分页/截断，也不丢本地已缓存的历史；
     // 同时依据服务端墓碑集合剔除在其它设备上被删除的记录，保证删除能跨端传播。
-    const deletedSet = new Set(Array.isArray(data.deletedIds) ? data.deletedIds : [])
-    const map = new Map<string, Session>()
-    for (const s of serverSessions.value) {
-      if (!deletedSet.has(s.id)) map.set(s.id, s)
-    }
-    for (const s of data.sessions) {
-      const cur = map.get(s.id)
-      if (!cur || s.updatedAt >= cur.updatedAt) map.set(s.id, s)
-    }
-    serverSessions.value = [...map.values()]
+    serverSessions.value = mergeServerSessions(
+      serverSessions.value,
+      data.sessions,
+      Array.isArray(data.deletedIds) ? data.deletedIds : [],
+    )
     // 请求期间可能又产生了新操作或合并了其它标签页的 outbox：只按操作指纹移除本次已成功提交的项
     outbox.value = outbox.value.filter((op) => !sentKeys.has(opKey(op)))
     lastSyncAt.value = Date.now()
@@ -476,6 +476,21 @@ function opKey(op: Op): string {
   return op.op === 'upsert' ? `u:${op.data.id}:${op.data.updatedAt}` : `d:${op.id}:${op.deletedAt}`
 }
 
+/** 合并服务端会话缓存：按 updatedAt 取新、保留本地独有项，并依墓碑集合剔除已删项；供 sync 与跨标签 storage 共用，避免整表替换丢数据 */
+function mergeServerSessions(local: Session[], incoming: Session[], deletedIds?: string[]): Session[] {
+  const deletedSet = new Set(deletedIds ?? [])
+  const map = new Map<string, Session>()
+  for (const s of local) {
+    if (!deletedSet.has(s.id)) map.set(s.id, s)
+  }
+  for (const s of incoming) {
+    if (deletedSet.has(s.id)) continue
+    const cur = map.get(s.id)
+    if (!cur || s.updatedAt >= cur.updatedAt) map.set(s.id, s)
+  }
+  return [...map.values()]
+}
+
 /** 合并两个 outbox：按操作指纹去重后按时间戳排序，避免标签页 A 覆盖掉标签页 B 刚写入的待同步操作 */
 function mergeOutboxes(local: Op[], incoming: Op[]): Op[] {
   const seen = new Set<string>()
@@ -492,15 +507,17 @@ function mergeOutboxes(local: Op[], incoming: Op[]): Op[] {
 
 function onStorage(e: StorageEvent): void {
   if (e.key === KEY.outbox) {
-    const incoming = readLS<Op[]>(KEY.outbox, [], isOpList)
+    const incoming = readListLS<Op>(KEY.outbox, isOp)
     const merged = mergeOutboxes(outbox.value, incoming)
     if (JSON.stringify(merged) !== JSON.stringify(outbox.value)) {
       outbox.value = merged
       void syncNow()
     }
   } else if (e.key === KEY.sessions) {
-    const incoming = readLS<Session[]>(KEY.sessions, [], isSessionList)
-    if (JSON.stringify(incoming) !== JSON.stringify(serverSessions.value)) serverSessions.value = incoming
+    // 合并而非整表替换：另一标签页较贫乏/较旧的缓存不会抹掉本页更丰富的历史
+    const incoming = readListLS<Session>(KEY.sessions, isSession)
+    const merged = mergeServerSessions(serverSessions.value, incoming)
+    if (JSON.stringify(merged) !== JSON.stringify(serverSessions.value)) serverSessions.value = merged
   } else if (e.key === KEY.active) {
     const incoming = readLS<ActiveTimer | null>(KEY.active, null, isActiveTimer)
     if (JSON.stringify(incoming) !== JSON.stringify(active.value)) {
@@ -556,7 +573,7 @@ export function initStore(): void {
       channel.addEventListener('message', (ev: MessageEvent) => {
         if (ev.data === 'changed') {
           // 另一标签页写入新操作：重新读取合并 outbox（storage 事件也会触发，双保险且幂等）
-          const incoming = readLS<Op[]>(KEY.outbox, [], isOpList)
+          const incoming = readListLS<Op>(KEY.outbox, isOp)
           const merged = mergeOutboxes(outbox.value, incoming)
           if (JSON.stringify(merged) !== JSON.stringify(outbox.value)) outbox.value = merged
           void syncNow()

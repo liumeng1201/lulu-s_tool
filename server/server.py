@@ -26,7 +26,7 @@ import threading
 import time
 import traceback
 import urllib.parse
-from collections import defaultdict, deque
+from collections import OrderedDict, deque
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from logging.handlers import RotatingFileHandler
@@ -426,30 +426,39 @@ STORE: Store | None = None
 # 限流（按来源 IP 的简单滑动窗口，防公网脚本高频刷接口）
 # --------------------------------------------------------------------------
 class RateLimiter:
+    """按来源 key 的滑动窗口限流；用有界 LRU 限制 key 数量，防伪造来源洪水撑爆内存。"""
+
+    MAX_KEYS = 4096
+
     def __init__(self, limit: int, window_sec: int) -> None:
         self.limit = limit
         self.window_sec = window_sec
-        self._hits: dict[str, deque] = defaultdict(deque)
+        self._hits: OrderedDict[str, deque] = OrderedDict()
         self._lock = threading.Lock()
 
     def allow(self, key: str) -> bool:
         now = time.monotonic()
         with self._lock:
-            dq = self._hits[key]
+            dq = self._hits.get(key)
+            if dq is None:
+                dq = deque()
+                self._hits[key] = dq
+            else:
+                self._hits.move_to_end(key)
             cutoff = now - self.window_sec
             while dq and dq[0] < cutoff:
                 dq.popleft()
             if len(dq) >= self.limit:
                 return False
             dq.append(now)
-            if len(self._hits) > 10000:  # 防止伪造来源撑爆字典
-                for k in list(self._hits.keys())[:2000]:
-                    if not self._hits[k]:
-                        del self._hits[k]
+            # 有界淘汰最久未使用的来源，保证字典不会随伪造 key 无界增长
+            while len(self._hits) > self.MAX_KEYS:
+                self._hits.popitem(last=False)
             return True
 
 
 SYNC_LIMITER = RateLimiter(RATE_MAX_SYNC_PER_WINDOW, RATE_WINDOW_SEC)
+SESSIONS_LIMITER = RateLimiter(int(os.environ.get("LULU_RATE_LIMIT_GET_PER_MIN", "60")), RATE_WINDOW_SEC)
 
 
 # --------------------------------------------------------------------------
@@ -614,6 +623,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/sessions":
             self._check_auth()
+            if not SESSIONS_LIMITER.allow(self._client_ip()):
+                raise HttpError(HTTPStatus.TOO_MANY_REQUESTS, "rate limit exceeded")
             store = self._require_store()
             self._send_json({"ok": True, "sessions": store.list_sessions()})
             return

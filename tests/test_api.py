@@ -19,6 +19,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+import importlib.util
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -365,6 +366,21 @@ def main():
         check("security headers present on API JSON responses too",
               st == 200 and hdr_low.get("x-frame-options") == "DENY" and "default-src" in hdr_low.get("content-security-policy", "")
               and hdr_low.get("x-content-type-options") == "nosniff" and bool(hdr_low.get("referrer-policy")), hdr_low)
+
+        # ================= 实例 5：GET /api/sessions 限流 =================
+        gl = Instance(tmp_root, "getlimit", LULU_RATE_LIMIT_GET_PER_MIN="3")
+        insts.append(gl)
+        gcodes = [gl.call("GET", "/api/sessions")[0] for _ in range(4)]
+        check("GET /api/sessions rate limit 3/min -> 4th returns 429", gcodes[:3] == [200] * 3 and gcodes[3] == 429, gcodes)
+
+        # ================= 纯单元：限流器字典有界（R3 回归） =================
+        spec = importlib.util.spec_from_file_location("lulu_srv_unit", SERVER)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        rl = mod.RateLimiter(limit=180, window_sec=60)
+        for i in range(12000):
+            rl.allow("10.0.%d.%d" % (i // 256, i % 256))
+        check("RateLimiter key dict bounded under spoofed-IP flood (R3)", len(rl._hits) <= mod.RateLimiter.MAX_KEYS, len(rl._hits))
 
         print(f"\nALL PASS ({COUNT} checks)")
     finally:
