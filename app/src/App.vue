@@ -1,0 +1,305 @@
+<script setup lang="ts">
+import { computed, ref } from 'vue'
+import HomeView from './views/HomeView.vue'
+import TimerPanel from './views/TimerPanel.vue'
+import HistoryView from './views/HistoryView.vue'
+import DoneView from './views/DoneView.vue'
+import BottomNav from './components/BottomNav.vue'
+import {
+  active,
+  initStore,
+  pendingCount,
+  pendingDone,
+  remainingMsOf,
+  soundOn,
+  syncState,
+  toggleSound
+} from './lib/store'
+import { fmtClock } from './lib/format'
+
+initStore()
+
+type Tab = 'home' | 'history'
+const tab = ref<Tab>('home')
+
+const syncChip = computed(() => {
+  if (syncState.value === 'syncing') return { cls: 'busy', text: '同步中' }
+  if (syncState.value === 'offline' || syncState.value === 'error') {
+    return { cls: 'warn', text: pendingCount.value > 0 ? '离线·已存本机' : '离线' }
+  }
+  if (pendingCount.value > 0) return { cls: 'busy', text: '待同步' }
+  return { cls: 'ok', text: '已同步' }
+})
+
+const pillRemain = computed(() => (active.value ? fmtClock(Math.ceil(remainingMsOf(active.value) / 1000)) : ''))
+</script>
+
+<template>
+  <div class="app">
+    <header class="topbar">
+      <div class="topbar-in">
+        <div class="brand">
+          <span class="brand-logo" aria-hidden="true">🍅</span>
+          <span class="brand-name">LuLu 番茄钟</span>
+        </div>
+        <div class="top-actions">
+          <span class="sync" :class="syncChip.cls" :title="'数据同步状态：' + syncChip.text">
+            <i class="sync-dot" aria-hidden="true"></i>{{ syncChip.text }}
+          </span>
+          <button
+            type="button"
+            class="icon-btn"
+            :aria-label="soundOn ? '关闭提示音' : '打开提示音'"
+            :aria-pressed="soundOn"
+            @click="toggleSound"
+          >
+            <svg v-if="soundOn" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M4 9.5v5h3.2L12 18.5v-13L7.2 9.5H4z" fill="currentColor" />
+              <path d="M15.2 8.6a5 5 0 0 1 0 6.8M17.8 6a8.6 8.6 0 0 1 0 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+            </svg>
+            <svg v-else viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M4 9.5v5h3.2L12 18.5v-13L7.2 9.5H4z" fill="currentColor" />
+              <path d="M15.5 9.5l5 5M20.5 9.5l-5 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+            </svg>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <main class="main">
+      <template v-if="tab === 'home'">
+        <TimerPanel v-if="active" />
+        <HomeView v-else />
+      </template>
+      <HistoryView v-else @go-home="tab = 'home'" />
+    </main>
+
+    <Transition name="pop">
+      <button v-if="active && tab === 'history'" type="button" class="pill" @click="tab = 'home'">
+        <i class="pill-dot" :class="{ paused: active.paused }" aria-hidden="true"></i>
+        <span class="pill-time num">{{ pillRemain }}</span>
+        <span class="pill-txt">{{ active.paused ? '已暂停 · 回到计时' : '回到计时' }}</span>
+      </button>
+    </Transition>
+
+    <BottomNav :current="tab" @navigate="tab = $event" />
+
+    <Transition name="fade">
+      <DoneView v-if="pendingDone" />
+    </Transition>
+  </div>
+</template>
+
+<style scoped>
+.app {
+  height: 100vh;
+  height: 100dvh;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  background:
+    radial-gradient(420px 300px at 100% -40px, rgba(255, 184, 62, 0.16), transparent 70%),
+    radial-gradient(420px 320px at -60px 240px, rgba(91, 169, 238, 0.12), transparent 70%),
+    var(--bg);
+}
+
+.topbar {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  flex: 0 0 auto;
+  padding-top: env(safe-area-inset-top, 0px);
+  background: rgba(255, 247, 239, 0.88);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+}
+
+.topbar-in {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  max-width: 600px;
+  height: 54px;
+  margin: 0 auto;
+  padding: 0 18px;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.brand-logo {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 12px;
+  background: #fff;
+  font-size: 20px;
+  box-shadow: 0 2px 0 #f0dfd3;
+}
+
+.brand-name {
+  font-size: 17px;
+  font-weight: 800;
+  letter-spacing: 0.5px;
+}
+
+.top-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.sync {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 700;
+  background: #fff;
+  color: var(--ink-soft);
+  box-shadow: 0 0 0 1.5px var(--line) inset;
+}
+
+.sync-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ink-faint);
+}
+
+.sync.ok {
+  color: #1f7a50;
+}
+
+.sync.ok .sync-dot {
+  background: var(--leaf);
+}
+
+.sync.busy {
+  color: #8a5200;
+  background: var(--sun-soft);
+  box-shadow: none;
+}
+
+.sync.busy .sync-dot {
+  background: var(--sun);
+}
+
+.sync.warn {
+  color: #a2410f;
+  background: #ffe9d6;
+  box-shadow: none;
+}
+
+.sync.warn .sync-dot {
+  background: var(--tomato);
+}
+
+.icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  color: var(--ink);
+  background: #fff;
+  box-shadow: 0 0 0 1.5px var(--line) inset, 0 2px 0 #f0dfd3;
+  transition: transform 0.08s ease;
+}
+
+.icon-btn:active {
+  transform: translateY(2px);
+}
+
+.icon-btn svg {
+  width: 20px;
+  height: 20px;
+}
+
+.main {
+  flex: 1 1 auto;
+  min-height: 0;
+  position: relative;
+  /* 常规尺寸正好一屏不滚动；极端矮屏兜底时可在导航之上滚动，避免内容被裁切 */
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  /* 让出一屏底部导航的空间，避免内容被遮挡 */
+  padding-bottom: var(--nav-space);
+}
+
+.pill {
+  position: fixed;
+  top: calc(62px + env(safe-area-inset-top, 0px));
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 35;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 42px;
+  padding: 0 18px;
+  border-radius: 999px;
+  background: var(--ink);
+  color: #fff;
+  font-size: 14px;
+  font-weight: 700;
+  box-shadow: 0 8px 20px rgba(74, 54, 48, 0.3);
+  white-space: nowrap;
+}
+
+.pill-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--tomato);
+  animation: blink 1.2s ease-in-out infinite;
+}
+
+.pill-dot.paused {
+  background: var(--sun);
+  animation: none;
+}
+
+@keyframes blink {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+
+.pill-time {
+  font-size: 17px;
+  letter-spacing: 0.5px;
+}
+
+.pill-txt {
+  opacity: 0.85;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.pop-enter-active,
+.pop-leave-active {
+  transition: opacity 0.2s ease, transform 0.2s ease;
+}
+
+.pop-enter-from,
+.pop-leave-to {
+  opacity: 0;
+  transform: translate(-50%, -10px);
+}
+</style>

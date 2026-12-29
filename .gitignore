@@ -1,0 +1,14 @@
+# 依赖与构建产物（web/ 由 npm run build 生成，部署前构建即可）
+app/node_modules/
+web/
+
+# 本地临时与测试产物
+.tmpdata/
+*.log
+
+# 助理工作区记忆（不随代码发布）
+.workbuddy/
+
+# 系统文件
+.DS_Store
+Thumbs.db

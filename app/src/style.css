@@ -1,0 +1,229 @@
+:root {
+  --bg: #fff7ef;
+  --bg-deep: #ffefe2;
+  --card: #ffffff;
+  --ink: #4a3630;
+  --ink-soft: #917d76;
+  --ink-faint: #bda9a2;
+  --line: #f4e5da;
+  --tomato: #ff6f61;
+  --tomato-dark: #df5447;
+  --tomato-soft: #ffe6e0;
+  --sun: #ffb83e;
+  --sun-dark: #dd961d;
+  --sun-soft: #fff1d6;
+  --leaf: #4fbe86;
+  --leaf-dark: #339667;
+  --leaf-soft: #dff5e9;
+  --sky: #5ba9ee;
+  --sky-dark: #3b87cf;
+  --sky-soft: #e1f0fd;
+  --grape: #9a7df2;
+  --grape-dark: #7c5edb;
+  --grape-soft: #ede7fe;
+  --danger: #e9524a;
+  --danger-soft: #ffe8e5;
+  --radius-lg: 26px;
+  --radius-md: 18px;
+  --shadow-card: 0 8px 24px rgba(176, 118, 88, 0.1);
+  /* 固定底部导航占用的高度（含 iPhone 底部安全区），用于一屏布局精确让位 */
+  --nav-space: calc(80px + env(safe-area-inset-bottom, 0px));
+  --font-sans: ui-rounded, "SF Pro Rounded", "PingFang SC", "HarmonyOS Sans SC", "MiSans",
+    "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", sans-serif;
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html {
+  height: 100%;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+body {
+  height: 100%;
+  min-height: 100dvh;
+  font-family: var(--font-sans);
+  font-size: 16px;
+  line-height: 1.5;
+  color: var(--ink);
+  background: var(--bg);
+  -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: transparent;
+  overscroll-behavior-y: none;
+  touch-action: manipulation;
+  -webkit-user-select: none;
+  user-select: none;
+  overflow-x: hidden;
+}
+
+#app {
+  height: 100%;
+}
+
+button {
+  font-family: inherit;
+  color: inherit;
+  border: none;
+  background: none;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+button:disabled {
+  cursor: default;
+}
+
+a {
+  color: var(--tomato-dark);
+}
+
+.num {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum";
+}
+
+/* ---------- 通用按钮 ---------- */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 56px;
+  padding: 0 26px;
+  border-radius: 999px;
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: 0.5px;
+  transition: transform 0.08s ease, box-shadow 0.08s ease, background-color 0.15s ease, opacity 0.15s ease;
+}
+
+.btn:active:not(:disabled) {
+  transform: translateY(4px);
+}
+
+.btn-primary {
+  color: #fff;
+  background: var(--tomato);
+  box-shadow: 0 5px 0 var(--tomato-dark);
+}
+
+.btn-primary:active:not(:disabled) {
+  box-shadow: 0 1px 0 var(--tomato-dark);
+}
+
+.btn-primary:disabled {
+  opacity: 0.45;
+  box-shadow: 0 5px 0 var(--tomato-dark);
+}
+
+.btn-sun {
+  color: #7a4a00;
+  background: var(--sun);
+  box-shadow: 0 5px 0 var(--sun-dark);
+}
+
+.btn-sun:active:not(:disabled) {
+  box-shadow: 0 1px 0 var(--sun-dark);
+}
+
+.btn-soft {
+  color: var(--ink);
+  background: #fff;
+  box-shadow: 0 0 0 2px var(--line) inset, 0 5px 0 #efe0d5;
+}
+
+.btn-soft:active:not(:disabled) {
+  box-shadow: 0 0 0 2px var(--line) inset, 0 1px 0 #efe0d5;
+}
+
+.btn-ghost {
+  min-height: 44px;
+  padding: 0 14px;
+  color: var(--ink-soft);
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.btn-ghost:active {
+  opacity: 0.6;
+}
+
+/* ---------- 卡片 ---------- */
+.card {
+  background: var(--card);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-card);
+}
+
+/* ---------- 页面骨架 ---------- */
+.page {
+  width: 100%;
+  max-width: 520px;
+  margin: 0 auto;
+  padding: 0 18px;
+}
+
+@media (min-width: 700px) {
+  .page {
+    max-width: 600px;
+    padding: 0 28px;
+  }
+}
+
+/* 首页与倒计时页：至少占满可视区域并分配空间；极端矮屏时自然增高以便滚动，不裁切内容 */
+.page.home,
+.page.timer {
+  min-height: 100%;
+}
+
+/* 历史页记录条数不固定，在导航之上独立滚动 */
+.page.history {
+  height: 100%;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  padding-bottom: calc(18px + env(safe-area-inset-bottom, 0px));
+}
+
+/* 弹窗过渡 */
+.fade-enter-active,
+.fade-leave-active {
+  transition: opacity 0.2s ease;
+}
+
+.fade-enter-from,
+.fade-leave-to {
+  opacity: 0;
+}
+
+.pop-enter-active {
+  transition: opacity 0.22s ease, transform 0.28s cubic-bezier(0.2, 1.3, 0.4, 1);
+}
+
+.pop-leave-active {
+  transition: opacity 0.16s ease, transform 0.16s ease;
+}
+
+.pop-enter-from,
+.pop-leave-to {
+  opacity: 0;
+  transform: translateY(24px) scale(0.94);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
