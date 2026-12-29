@@ -38,10 +38,8 @@ const groups = computed(() => {
 })
 
 const offlineNote = computed(() => {
-  if (pendingCount.value > 0 && (syncState.value === 'offline' || syncState.value === 'error' || syncState.value === 'idle')) {
-    if (syncState.value === 'idle') return ''
-    return '现在没联网，记录先存在本机，联网后会自动同步'
-  }
+  if (syncState.value === 'offline') return '现在没联网，记录先存在本机，联网后会自动同步'
+  if (syncState.value === 'error' && pendingCount.value > 0) return '同步出了点问题，记录已保存在本机，会自动重试'
   if (syncState.value === 'syncing') return '正在同步…'
   return ''
 })

@@ -9,6 +9,8 @@ export interface Session {
   device: string | null
   createdAt?: number
   updatedAt: number
+  /** 服务端单调序号（同步辅助） */
+  seq?: number
 }
 
 export type Op =

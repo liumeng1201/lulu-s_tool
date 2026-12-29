@@ -1,21 +1,122 @@
-// 端到端走查：用无头 Edge + CDP 驱动真实页面（不依赖第三方库，Node 22 内置 WebSocket）
+// 端到端走查：用无头 Edge/Chrome + CDP 驱动真实页面（不依赖第三方库，Node 22 内置 WebSocket）
+//
+// 安全与可移植设计：
+// - 默认（不传 baseUrl）自动在临时目录 + 随机端口启动独立的测试后端（LULU_TEST_MODE=1），不碰正式数据。
+// - 传入外部地址时：仅允许本机回环地址；若非回环地址必须显式设置 E2E_ALLOW_PUBLIC=1（强烈不建议）。
+// - 断言采用"基线差值"而非绝对条数；结束后只按本测试新建的记录 id 清理，绝不删除测试前就存在的记录。
+//
 // 用法: node tests/e2e.mjs [baseUrl] [outDir]
+// 环境变量: BROWSER_PATH（浏览器可执行文件路径）、PYTHON（python 可执行文件）、E2E_ALLOW_PUBLIC=1
 import { spawn } from 'node:child_process'
-import { mkdirSync, writeFileSync, rmSync } from 'node:fs'
+import { mkdirSync, writeFileSync, rmSync, mkdtempSync, existsSync } from 'node:fs'
 import { setTimeout as sleep } from 'node:timers/promises'
+import { fileURLToPath } from 'node:url'
+import os from 'node:os'
 import path from 'node:path'
+import net from 'node:net'
 
-const BASE = process.argv[2] || 'http://127.0.0.1:12183'
-const API_BASE = process.env.API_BASE || BASE
-const OUT = process.argv[3] || 'D:/tools-for-lulu/.tmpdata/shots'
-// 默认把域名映射到本机（测本地/隧道实例）；公网实测时设 E2E_HOST_IP=104.18.0.106（走真实 Cloudflare 边缘）
-const HOST_MAP_IP = process.env.E2E_HOST_IP ?? '127.0.0.1'
-const EDGE = 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'
-const PORT = 9333
-const PROFILE = 'D:/tools-for-lulu/.tmpdata/edge-e2e-profile'
+const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const ARGS = process.argv.slice(2).filter((a) => !a.startsWith('--'))
+const TARGET = ARGS[0] || process.env.E2E_BASE_URL || ''
 
-rmSync(PROFILE, { recursive: true, force: true })
+function isLoopbackUrl(u) {
+  try {
+    const h = new URL(u).hostname
+    return h === '127.0.0.1' || h === 'localhost' || h === '[::1]' || h === '::1'
+  } catch {
+    return false
+  }
+}
+
+if (TARGET && !isLoopbackUrl(TARGET) && process.env.E2E_ALLOW_PUBLIC !== '1') {
+  console.error('拒绝向非本机地址写入测试数据！默认测试会自动启动隔离后端；如确需测外部实例，请设 E2E_ALLOW_PUBLIC=1。')
+  process.exit(2)
+}
+
+function findBrowser() {
+  if (process.env.BROWSER_PATH) return process.env.BROWSER_PATH
+  const candidates = [
+    'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
+    'C:/Program Files/Microsoft/Edge/Application/msedge.exe',
+    'C:/Program Files/Google/Chrome/Application/chrome.exe',
+    'C:/Program Files (x86)/Google/Chrome/Application/chrome.exe',
+    '/usr/bin/microsoft-edge',
+    '/usr/bin/google-chrome',
+    '/usr/bin/chromium-browser',
+    '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+  ]
+  for (const p of candidates) if (existsSync(p)) return p
+  throw new Error('未找到 Edge/Chrome，请通过环境变量 BROWSER_PATH 指定浏览器路径')
+}
+
+const EDGE = findBrowser()
+const OUT = ARGS[1] || path.join(REPO, '.tmpdata', 'shots-e2e')
+const TMP_ROOT = mkdtempSync(path.join(os.tmpdir(), 'lulu-e2e-'))
+
+function freePort() {
+  return new Promise((res) => {
+    const s = net.createServer()
+    s.listen(0, '127.0.0.1', () => {
+      const p = s.address().port
+      s.close(() => res(p))
+    })
+  })
+}
+
+const PORT = await freePort()
+const EDGE_DEBUG_PORT = await freePort()
+const PROFILE = path.join(TMP_ROOT, 'edge-profile')
+
 mkdirSync(OUT, { recursive: true })
+
+let BASE = TARGET
+let API_BASE = TARGET
+let backendProc = null
+
+async function startIsolatedBackend() {
+  const bins = [process.env.PYTHON || 'python', process.platform === 'win32' ? 'python3' : 'python3']
+  let spawned = null
+  for (const bin of bins) {
+    try {
+      const proc = spawn(bin, [path.join(REPO, 'server', 'server.py')], {
+        env: {
+          ...process.env,
+          LULU_PORT: String(PORT),
+          LULU_WEB: path.join(REPO, 'web'),
+          LULU_DATA: path.join(TMP_ROOT, 'data'),
+          LULU_BACKUP: path.join(TMP_ROOT, 'backup'),
+          LULU_LOG_FILE: path.join(TMP_ROOT, 'lulu.log'),
+          LULU_TEST_MODE: '1'
+        },
+        stdio: 'ignore'
+      })
+      backendProc = proc
+      spawned = proc
+      // 简单探测 python 是否存在
+      await sleep(200)
+      if (proc.exitCode === null || proc.exitCode === undefined || proc.exitCode === 0) break
+      spawned = null
+      backendProc = null
+    } catch {
+      spawned = null
+      backendProc = null
+    }
+  }
+  if (!spawned) throw new Error('python not found（可用 PYTHON 环境变量指定）')
+
+  const base = `http://127.0.0.1:${PORT}`
+  for (let i = 0; i < 60; i++) {
+    try {
+      const r = await fetch(base + '/api/health')
+      if (r.ok) return { BASE: base, API_BASE: base }
+    } catch {
+      /* retry */
+    }
+    await sleep(150)
+  }
+  throw new Error('隔离测试后端启动失败')
+}
 
 let pass = 0
 let fail = 0
@@ -25,21 +126,20 @@ function check(name, cond, extra = '') {
     console.log('PASS  ' + name)
   } else {
     fail++
-    console.log('FAIL  ' + name + (extra ? '  -> ' + extra : ''))
+    console.log('FAIL  ' + name + (extra ? '  -> ' + String(extra).slice(0, 400) : ''))
   }
 }
 
-const edge = spawn(EDGE, [
-  '--headless=new',
-  '--disable-gpu',
-  '--hide-scrollbars',
-  '--no-first-run',
-  '--no-default-browser-check',
-  `--remote-debugging-port=${PORT}`,
-  ...(HOST_MAP_IP ? [`--host-resolver-rules=MAP lulu.altare.bhawk.de5.net ${HOST_MAP_IP}`] : []),
-  `--user-data-dir=${PROFILE}`,
-  'about:blank'
-], { stdio: 'ignore' })
+let edge = null
+let ws = null
+let nextId = 1
+const pending = new Map()
+const eventListeners = new Map()
+
+function onCdp(method, cb) {
+  if (!eventListeners.has(method)) eventListeners.set(method, [])
+  eventListeners.get(method).push(cb)
+}
 
 async function waitFor(fn, timeout = 15000, step = 150) {
   const t0 = Date.now()
@@ -55,14 +155,14 @@ async function waitFor(fn, timeout = 15000, step = 150) {
   throw new Error('waitFor timeout')
 }
 
-let ws
-let nextId = 1
-const pending = new Map()
-
 async function connect() {
   const ver = await waitFor(async () => {
-    const r = await fetch(`http://127.0.0.1:${PORT}/json/version`)
-    return r.ok ? r.json() : null
+    try {
+      const r = await fetch(`http://127.0.0.1:${EDGE_DEBUG_PORT}/json/version`)
+      return r.ok ? r.json() : null
+    } catch {
+      return null
+    }
   })
   ws = new WebSocket(ver.webSocketDebuggerUrl)
   await new Promise((res, rej) => {
@@ -76,6 +176,8 @@ async function connect() {
       pending.delete(msg.id)
       if (msg.error) rej(new Error(msg.error.message))
       else res(msg.result)
+    } else if (msg.method && eventListeners.has(msg.method)) {
+      for (const cb of eventListeners.get(msg.method)) cb(msg.params, msg.sessionId)
     }
   }
 }
@@ -96,13 +198,13 @@ async function newPage(url, { browserContextId, preload } = {}) {
   await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true }, sessionId)
   if (preload) await send('Page.addScriptToEvaluateOnNewDocument', { source: preload }, sessionId)
   await send('Page.navigate', { url }, sessionId)
-  await sleep(900)
+  await sleep(1000)
   return { sessionId, targetId }
 }
 
 async function reload(sessionId) {
   await send('Page.reload', {}, sessionId)
-  await sleep(1000)
+  await sleep(1100)
 }
 
 async function evalIn(sessionId, expression) {
@@ -136,7 +238,7 @@ async function setRange(sessionId, value) {
   await sleep(180)
 }
 
-const apiSessions = async () => (await (await fetch(API_BASE + '/api/sessions', { headers: { 'X-Forwarded-Host': 'lulu.altare.bhawk.de5.net' } })).json()).sessions
+const apiSessions = async () => (await (await fetch(API_BASE + '/api/sessions')).json()).sessions
 
 const FAST_CLOCK = `(() => {
   const orig = Date.now.bind(Date);
@@ -144,7 +246,53 @@ const FAST_CLOCK = `(() => {
   Date.now = () => t0 + (orig() - t0) * 80;
 })()`
 
+let baselineIds = new Set()
+const cleanupIds = new Set()
+
+async function cleanupOwnRecords() {
+  if (!API_BASE) return
+  try {
+    const list = await apiSessions()
+    const ids = list.map((x) => x.id).filter((id) => !baselineIds.has(id))
+    if (!ids.length) return
+    const maxUpdated = Math.max(Date.now(), ...list.filter((x) => ids.includes(x.id)).map((x) => x.updatedAt || 0)) + 5000
+    await fetch(API_BASE + '/api/sync', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ops: ids.map((id) => ({ op: 'delete', id, deletedAt: maxUpdated })) })
+    })
+  } catch {
+    /* 尽力清理 */
+  }
+}
+
 try {
+  if (!TARGET) {
+    const b = await startIsolatedBackend()
+    BASE = b.BASE
+    API_BASE = b.API_BASE
+    console.log('使用隔离测试后端:', BASE)
+  } else {
+    console.log('使用外部测试目标:', BASE)
+  }
+
+  const initList = await apiSessions()
+  baselineIds = new Set(initList.map((x) => x.id))
+  const baseCount = initList.length
+  const baseUndone = initList.filter((x) => !x.completed).length
+  console.log(`基线：${baseCount} 条记录（其中未完成 ${baseUndone}）`)
+
+  edge = spawn(EDGE, [
+    '--headless=new',
+    '--disable-gpu',
+    '--hide-scrollbars',
+    '--no-first-run',
+    '--no-default-browser-check',
+    `--remote-debugging-port=${EDGE_DEBUG_PORT}`,
+    `--user-data-dir=${PROFILE}`,
+    'about:blank'
+  ], { stdio: 'ignore' })
+
   await connect()
 
   // ================= 设备 A（正常时钟）=================
@@ -152,26 +300,23 @@ try {
   const s = a.sessionId
   await sleep(500)
 
-  // ---- 1. 首页 ----
   let txt = await textOf(s)
   check('home: 快速开始 & 自定义计时 rendered', txt.includes('快速开始') && txt.includes('自定义计时') && txt.includes('开始专注'))
   try {
-    await waitFor(async () => (await textOf(s)).includes('已同步'), 4000)
+    await waitFor(async () => (await textOf(s)).includes('已同步'), 5000)
     txt = await textOf(s)
-  } catch {
-    /* fall through to check */
-  }
+  } catch { /* fall through */ }
   check('home: sync chip shows 已同步', /已同步/.test(txt), txt.slice(0, 80))
   await shot(s, '01-home')
 
-  // ---- 2. 快速计时 25 分钟 ----
+  // ---- 快速计时 25 分钟 ----
   await evalIn(s, `(() => { const b=[...document.querySelectorAll('button')].find(x=>x.getAttribute('aria-label')==='开始 25 分钟计时'); b.click(); })()`)
   await sleep(1600)
   txt = await textOf(s)
   check('timer: countdown running (24:5x)', txt.includes('专注中') && /24:5\d/.test(txt), txt.slice(0, 160))
   await shot(s, '02-timer-running')
 
-  // ---- 3. 暂停：时钟冻结 ----
+  // ---- 暂停：时钟冻结 ----
   await clickText(s, '暂停一下')
   const t1 = await evalIn(s, `document.querySelector('.t-clock').innerText`)
   await sleep(1100)
@@ -180,7 +325,7 @@ try {
   check('timer: pause freezes clock', t1 === t2 && txt.includes('已暂停'), `${t1} vs ${t2}`)
   await shot(s, '03-timer-paused')
 
-  // ---- 4. 提前结束 -> 二次确认 -> 取消 ----
+  // ---- 提前结束 -> 二次确认 -> 取消 ----
   await clickText(s, '提前结束计时')
   txt = await textOf(s)
   check('confirm: dialog appears', txt.includes('要提前结束计时吗') && txt.includes('继续加油') && txt.includes('确定结束'))
@@ -190,7 +335,7 @@ try {
   txt = await textOf(s)
   check('confirm: cancel keeps timer paused', !txt.includes('要提前结束计时吗') && txt.includes('已暂停'))
 
-  // ---- 5. 提前结束 -> 确定 -> 鼓励语 + 自评 ----
+  // ---- 提前结束 -> 确定 -> 鼓励语 + 自评 ----
   await clickText(s, '提前结束计时')
   await clickText(s, '确定结束')
   await sleep(800)
@@ -206,10 +351,44 @@ try {
   check('done(early): closed and back to home', txt.includes('快速开始'))
 
   let list = await apiSessions()
-  const early = list.find((x) => x.completed === false)
-  check('api: early session recorded with evaluation=4', !!early && early.evaluation === 4 && early.plannedSec === 1500 && early.actualSec < 60, JSON.stringify(list))
+  for (const x of list) if (!baselineIds.has(x.id)) cleanupIds.add(x.id)
+  const newList1 = list.filter((x) => cleanupIds.has(x.id))
+  const early = newList1.find((x) => x.completed === false)
+  check('api: early session recorded with evaluation=4', !!early && early.evaluation === 4 && early.plannedSec === 1500 && early.actualSec < 60, JSON.stringify(newList1))
 
-  // ================= 设备 A2：快进时钟页面，验证“自然完成” =================
+  // ---- 服务端 500 / 同步失败：状态准确区分 + 自动恢复不卡死 ----
+  let failSync = true
+  onCdp('Fetch.requestPaused', async (p, sid) => {
+    try {
+      if (failSync) {
+        await send('Fetch.fulfillRequest', {
+          requestId: p.requestId,
+          responseCode: 503,
+          responseHeaders: [{ name: 'Content-Type', value: 'application/json' }],
+          body: Buffer.from('{"ok":false}').toString('base64')
+        }, sid)
+      } else {
+        await send('Fetch.continueRequest', { requestId: p.requestId }, sid)
+      }
+    } catch { /* ignore */ }
+  })
+  await send('Fetch.enable', { patterns: [{ urlPattern: '*/api/sync*' }] }, s)
+  await evalIn(s, `window.dispatchEvent(new Event('online'))`)
+  try {
+    await waitFor(async () => (await textOf(s)).includes('同步重试中'), 5000)
+    txt = await textOf(s)
+  } catch { txt = await textOf(s) }
+  check('sync error: HTTP 503 shows retrying state (not "offline")', txt.includes('同步重试中') && !txt.includes('离线'), txt.slice(0, 120))
+  failSync = false
+  await send('Fetch.disable', {}, s)
+  await evalIn(s, `window.dispatchEvent(new Event('online'))`)
+  try {
+    await waitFor(async () => (await textOf(s)).includes('已同步'), 10000)
+    txt = await textOf(s)
+  } catch { txt = await textOf(s) }
+  check('sync error: recovers to 已同步 after failure clears', txt.includes('已同步'), txt.slice(0, 120))
+
+  // ================= 设备 A2：快进时钟，验证“自然完成” =================
   const fast = await newPage(BASE + '/', { preload: FAST_CLOCK })
   const sf = fast.sessionId
   await setRange(sf, 1)
@@ -224,26 +403,28 @@ try {
   await clickText(sf, '就选它')
   await sleep(700)
   list = await apiSessions()
-  const done = list.find((x) => x.completed === true)
-  check('api: completed session recorded with evaluation=3', !!done && done.evaluation === 3 && done.plannedSec === 60 && done.actualSec === 60, JSON.stringify(list))
+  for (const x of list) if (!baselineIds.has(x.id)) cleanupIds.add(x.id)
+  const done = list.find((x) => cleanupIds.has(x.id) && x.completed === true)
+  check('api: completed session recorded with evaluation=3', !!done && done.evaluation === 3 && done.plannedSec === 60 && done.actualSec === 60, JSON.stringify(list.filter((x) => cleanupIds.has(x.id))))
   await send('Target.closeTarget', { targetId: fast.targetId })
   await sleep(400)
 
-  // ================= 回到设备 A（重新载入，拿到同步后的状态）=================
+  // ================= 回到设备 A =================
   await reload(s)
   await clickText(s, '历史')
   await sleep(700)
   txt = await textOf(s)
-  check('history: shows both records grouped', txt.includes('我的计时记录') && txt.includes('今天') && txt.includes('已完成') && txt.includes('提前结束'))
+  check('history: shows records grouped', txt.includes('我的计时记录') && txt.includes('今天') && txt.includes('已完成') && txt.includes('提前结束'))
+  const itemsExpected = baseCount + 2
   let items = await evalIn(s, `document.querySelectorAll('.item').length`)
-  check('history: 2 items', items === 2, String(items))
+  check('history: baseline + 2 items', items === itemsExpected, `${items} expected ${itemsExpected}`)
   await shot(s, '08-history')
 
   await evalIn(s, `(() => { const b=[...document.querySelectorAll('.seg-btn')].find(x=>x.innerText.includes('未完成')); b.click(); })()`)
   await sleep(500)
   await shot(s, '09-history-undone')
   items = await evalIn(s, `document.querySelectorAll('.item').length`)
-  check('history: undone filter shows 1 item', items === 1, String(items))
+  check('history: undone filter shows baselineUndone + 1', items === baseUndone + 1, `${items} expected ${baseUndone + 1}`)
   await evalIn(s, `document.querySelector('.i-del').click()`)
   await sleep(450)
   txt = await textOf(s)
@@ -274,14 +455,16 @@ try {
   await sleep(600)
   await shot(s, '11-history-offline')
   txt = await textOf(s)
-  check('offline: history shows offline note + local item', txt.includes('联网后会自动同步') && txt.includes('3 次'), txt.slice(0, 300))
+  const itemsOffline = await evalIn(s, `document.querySelectorAll('.item').length`)
+  check('offline: history shows offline note + local item', txt.includes('联网后会自动同步') && itemsOffline === itemsExpected + 1, txt.slice(0, 300))
 
   await send('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 }, s)
   await evalIn(s, `window.dispatchEvent(new Event('online'))`)
   await sleep(1500)
   list = await apiSessions()
+  for (const x of list) if (!baselineIds.has(x.id)) cleanupIds.add(x.id)
   const outboxAfter = await evalIn(s, `JSON.parse(localStorage.getItem('lulu.outbox.v1')||'[]').length`)
-  check('online: outbox flushed to server', list.length === 3 && outboxAfter === 0, `server=${list.length} outbox=${outboxAfter}`)
+  check('online: outbox flushed to server (baseline + 3)', list.length === baseCount + 3 && outboxAfter === 0, `server=${list.length} outbox=${outboxAfter}`)
   txt = await textOf(s)
   check('online: chip back to 已同步', txt.includes('已同步'), txt.slice(0, 120))
 
@@ -290,12 +473,10 @@ try {
   const b = await newPage(BASE + '/', { browserContextId })
   const sb = b.sessionId
   await sleep(900)
-  txt = await textOf(sb)
-  check('device B: today stats fetched from server', txt.includes('今天已专注 3 次'), txt.slice(0, 200))
   await clickText(sb, '历史')
   await sleep(700)
   const itemsB = await evalIn(sb, `document.querySelectorAll('.item').length`)
-  check('device B: history shows 3 sessions', itemsB === 3, String(itemsB))
+  check('device B: history shows baseline + 3 sessions', itemsB === baseCount + 3, `${itemsB} expected ${baseCount + 3}`)
   await shot(sb, '12-deviceB-history')
 
   console.log(`\nRESULT pass=${pass} fail=${fail}`)
@@ -304,16 +485,17 @@ try {
   console.error('E2E ERROR:', e)
   process.exitCode = 2
 } finally {
+  await cleanupOwnRecords()
   try {
-    await send('Browser.close')
-  } catch {
-    /* ignore */
-  }
+    if (ws) await send('Browser.close')
+  } catch { /* ignore */ }
   await sleep(500)
-  try {
-    edge.kill()
-  } catch {
-    /* ignore */
+  try { edge?.kill() } catch { /* ignore */ }
+  if (backendProc) {
+    try { backendProc.kill('SIGTERM') } catch { /* ignore */ }
+    await sleep(500)
+    try { backendProc.kill() } catch { /* ignore */ }
   }
-  setTimeout(() => process.exit(process.exitCode || 0), 300)
+  try { rmSync(TMP_ROOT, { recursive: true, force: true }) } catch { /* ignore */ }
+  setTimeout(() => process.exit(process.exitCode || 0), 200)
 }

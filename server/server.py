@@ -1,26 +1,35 @@
 #!/usr/bin/env python3
-"""LuLu 番茄钟 后端服务
+"""LuLu 番茄钟 后端服务 (v0.3.0)
 
-零第三方依赖：Python 3.12 标准库（http.server + sqlite3）。
+零第三方依赖：Python 3.12+ 标准库（http.server + sqlite3）。
 职责：
-  - 静态托管 web/ 下的 PWA 构建产物
+  - 静态托管 web/ 下的 PWA 构建产物（ETag / 安全响应头 / 缓存策略）
   - /api/health          健康检查
-  - /api/sync            POST：跨端同步（提交本地待同步操作 ops，返回全量 sessions）
-  - /api/sessions        GET：只读查看全部记录（调试/排查用）
-监听：127.0.0.1:12180（只对回环开放，公网流量走容器 nginx:25346 按 Host 分发）
+  - /api/sync            POST：跨端同步（提交本地待同步操作 ops，返回会话列表）
+  - /api/sessions        GET：查看会话列表（若配置了 LULU_API_KEY 则需带 X-Lulu-Key）
+  - /api/test-reset      POST：清空数据（仅 LULU_TEST_MODE=1 时启用，供隔离测试使用）
+监听：默认 127.0.0.1:12180（只对回环开放，公网流量走容器 nginx:25346 按 Host 分发）
 """
 from __future__ import annotations
 
+import hmac
 import json
+import logging
 import os
 import posixpath
+import re
+import signal
+import socket
 import sqlite3
 import sys
 import threading
 import time
+import traceback
 import urllib.parse
+from collections import defaultdict, deque
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -30,11 +39,27 @@ BACKUP_DIR = Path(os.environ.get("LULU_BACKUP", str(ROOT / "backup")))
 DB_PATH = DATA_DIR / "lulu.db"
 HOST = os.environ.get("LULU_HOST", "127.0.0.1")
 PORT = int(os.environ.get("LULU_PORT", "12180"))
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 
 MAX_BODY = 512 * 1024  # 单次请求体上限 512KB
 MAX_OPS = 300  # 单次同步操作数上限
-KEEP_BACKUPS = 14  # 备份保留份数
+MAX_DELETES_PER_BATCH = 100  # 单次批量删除上限，降低恶意清空风险
+KEEP_BACKUPS = 14  # 每日备份保留份数
+ROLLING_BACKUP_INTERVAL_MS = 6 * 3600 * 1000  # latest.db 滚动快照刷新间隔
+TOMBSTONE_TTL_MS = 90 * 86400 * 1000  # 墓碑保留 90 天后清理
+
+# 客户端时间戳钳制窗口：防止把记录冻结在公元 33658 年或写入过远的时间
+PAST_WINDOW_MS = 365 * 86400 * 1000  # 最多允许早 1 年（兼容离线很久后补传）
+FUTURE_SKEW_MS = 5 * 60 * 1000  # 最多允许超前 5 分钟
+MIN_VALID_TS = 10**12  # 2001-09-09，排除明显非法时间戳
+
+MAX_CONCURRENT_THREADS = 32
+REQUEST_TIMEOUT_SEC = 15
+RATE_WINDOW_SEC = 60
+RATE_MAX_SYNC_PER_WINDOW = int(os.environ.get("LULU_RATE_LIMIT_PER_MIN", "180"))
+
+API_KEY = os.environ.get("LULU_API_KEY", "").strip()
+TEST_MODE = os.environ.get("LULU_TEST_MODE") == "1"
 
 MIME = {
     ".html": "text/html; charset=utf-8",
@@ -56,8 +81,33 @@ MIME = {
     ".txt": "text/plain; charset=utf-8",
 }
 
-# 带哈希的构建产物长缓存；入口文件不缓存，保证更新及时生效
 IMMUTABLE_PREFIXES = ("/assets/",)
+ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
+CONTENT_LENGTH_RE = re.compile(r"^[0-9]+$")
+
+logger = logging.getLogger("lulu")
+
+
+class HttpError(Exception):
+    def __init__(self, status: int, message: str, close: bool = False) -> None:
+        super().__init__(message)
+        self.status = status
+        self.message = message
+        self.close = close
+
+
+def valid_id(v) -> bool:
+    return isinstance(v, str) and ID_RE.fullmatch(v) is not None
+
+
+def clamp_ts(v: int, now_ms: int) -> int:
+    if v < now_ms - PAST_WINDOW_MS or v > now_ms + FUTURE_SKEW_MS:
+        return now_ms
+    return v
+
+
+def now_ms_of() -> int:
+    return int(time.time() * 1000)
 
 
 # --------------------------------------------------------------------------
@@ -69,6 +119,8 @@ class Store:
         self._lock = threading.Lock()
         self._conn = sqlite3.connect(str(db_path), check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
+        self._last_rolling_backup_ms = 0
+        self._last_tombstone_cleanup_ms = 0
         with self._lock:
             self._conn.executescript(
                 """
@@ -92,9 +144,31 @@ class Store:
                     id         TEXT PRIMARY KEY,
                     deleted_at INTEGER NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS meta (
+                    k TEXT PRIMARY KEY,
+                    v INTEGER NOT NULL
+                );
                 """
             )
+            # 迁移：为旧库补充服务端单调序号 seq（辅助排序，不依赖客户端时钟）
+            cols = [r["name"] for r in self._conn.execute("PRAGMA table_info(sessions)").fetchall()]
+            if "seq" not in cols:
+                self._conn.execute("ALTER TABLE sessions ADD COLUMN seq INTEGER NOT NULL DEFAULT 0")
+            tcols = [r["name"] for r in self._conn.execute("PRAGMA table_info(tombstones)").fetchall()]
+            if "seq" not in tcols:
+                self._conn.execute("ALTER TABLE tombstones ADD COLUMN seq INTEGER NOT NULL DEFAULT 0")
+            self._conn.execute("UPDATE sessions SET seq = rowid WHERE seq = 0")
+            max_seq = self._conn.execute("SELECT COALESCE(MAX(seq), 0) FROM sessions").fetchone()[0]
+            self._conn.execute(
+                "INSERT INTO meta(k, v) VALUES('next_seq', ?) "
+                "ON CONFLICT(k) DO UPDATE SET v=MAX(v, excluded.v)",
+                (int(max_seq),),
+            )
             self._conn.commit()
+
+    def _next_seq_locked(self, cur: sqlite3.Cursor) -> int:
+        cur.execute("INSERT INTO meta(k, v) VALUES('next_seq', 1) ON CONFLICT(k) DO UPDATE SET v=v+1")
+        return int(cur.execute("SELECT v FROM meta WHERE k='next_seq'").fetchone()[0])
 
     # ---- 字段校验 ----
     @staticmethod
@@ -102,9 +176,7 @@ class Store:
         if not isinstance(raw, dict):
             return None
         sid = raw.get("id")
-        if not isinstance(sid, str) or not (8 <= len(sid) <= 64):
-            return None
-        if any(c not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-" for c in sid):
+        if not valid_id(sid):
             return None
 
         def as_int(v, default=None):
@@ -129,12 +201,14 @@ class Store:
             return None
         if actual is None or not (0 <= actual <= 86400 * 2):
             return None
-        if started is None or started < 10**12 or started > 10**15:
+        if started is None or started < MIN_VALID_TS or started > 10**15:
             return None
         if ended is None or ended < started or ended > 10**15:
             return None
-        if updated is None or updated < 10**12 or updated > 10**15:
+        if updated is None or updated < MIN_VALID_TS or updated > 10**15:
             return None
+        # 钳制客户端时间戳到合理区间，杜绝"未来时间冻结记录"
+        updated = clamp_ts(updated, now_ms)
         if completed not in (0, 1, True, False):
             return None
         completed = 1 if completed else 0
@@ -158,82 +232,99 @@ class Store:
             "completed": completed,
             "evaluation": evaluation,
             "device": device,
-            "created_at": now_ms,
+            "created_at": now_ms,  # 服务端时间，排序一致、不受客户端时钟影响
             "updated_at": updated,
         }
 
     # ---- 同步 ----
     def apply_ops(self, ops: list) -> dict:
-        """应用一批本地操作；幂等、按 updated_at 后写覆盖（LWW）。"""
-        now_ms = int(time.time() * 1000)
+        """应用一批本地操作；幂等、按 updated_at（已钳制）后写覆盖（LWW）。"""
+        now_ms = now_ms_of()
         applied = skipped = deleted = 0
         with self._lock:
+            # 在当天首次写入前先做快照：即使第一条操作是"删除全部"，备份里仍有删除前的数据
+            if ops:
+                self._backup_pre_write_locked(now_ms)
+
             cur = self._conn.cursor()
-            for op in ops:
-                if not isinstance(op, dict):
-                    skipped += 1
-                    continue
-                kind = op.get("op") or op.get("type")
-                if kind == "upsert":
-                    row = self._clean_session(op.get("data") or op, now_ms)
-                    if row is None:
+            cur.execute("BEGIN IMMEDIATE")
+            try:
+                for op in ops:
+                    if not isinstance(op, dict):
                         skipped += 1
                         continue
-                    dead = cur.execute(
-                        "SELECT deleted_at FROM tombstones WHERE id=?", (row["id"],)
-                    ).fetchone()
-                    if dead is not None and dead["deleted_at"] >= row["updated_at"]:
-                        skipped += 1
-                        continue
-                    old = cur.execute(
-                        "SELECT updated_at, created_at FROM sessions WHERE id=?", (row["id"],)
-                    ).fetchone()
-                    if old is not None:
-                        if old["updated_at"] > row["updated_at"]:
+                    kind = op.get("op") or op.get("type")
+                    if kind == "upsert":
+                        row = self._clean_session(op.get("data") or op, now_ms)
+                        if row is None:
                             skipped += 1
                             continue
-                        row["created_at"] = old["created_at"]
-                    cur.execute(
-                        """
-                        INSERT INTO sessions
-                            (id, planned_sec, actual_sec, started_at, ended_at, completed,
-                             evaluation, device, created_at, updated_at)
-                        VALUES
-                            (:id, :planned_sec, :actual_sec, :started_at, :ended_at, :completed,
-                             :evaluation, :device, :created_at, :updated_at)
-                        ON CONFLICT(id) DO UPDATE SET
-                            planned_sec=excluded.planned_sec,
-                            actual_sec=excluded.actual_sec,
-                            started_at=excluded.started_at,
-                            ended_at=excluded.ended_at,
-                            completed=excluded.completed,
-                            evaluation=excluded.evaluation,
-                            device=excluded.device,
-                            updated_at=excluded.updated_at
-                        """,
-                        row,
-                    )
-                    applied += 1
-                elif kind == "delete":
-                    sid = op.get("id")
-                    if not isinstance(sid, str) or not (8 <= len(sid) <= 64):
+                        dead = cur.execute(
+                            "SELECT deleted_at FROM tombstones WHERE id=?", (row["id"],)
+                        ).fetchone()
+                        if dead is not None and dead["deleted_at"] >= row["updated_at"]:
+                            skipped += 1
+                            continue
+                        old = cur.execute(
+                            "SELECT updated_at, created_at FROM sessions WHERE id=?", (row["id"],)
+                        ).fetchone()
+                        if old is not None:
+                            if old["updated_at"] > row["updated_at"]:
+                                skipped += 1
+                                continue
+                            row["created_at"] = old["created_at"]
+                        row["seq"] = self._next_seq_locked(cur)
+                        cur.execute(
+                            """
+                            INSERT INTO sessions
+                                (id, planned_sec, actual_sec, started_at, ended_at, completed,
+                                 evaluation, device, created_at, updated_at, seq)
+                            VALUES
+                                (:id, :planned_sec, :actual_sec, :started_at, :ended_at, :completed,
+                                 :evaluation, :device, :created_at, :updated_at, :seq)
+                            ON CONFLICT(id) DO UPDATE SET
+                                planned_sec=excluded.planned_sec,
+                                actual_sec=excluded.actual_sec,
+                                started_at=excluded.started_at,
+                                ended_at=excluded.ended_at,
+                                completed=excluded.completed,
+                                evaluation=excluded.evaluation,
+                                device=excluded.device,
+                                updated_at=excluded.updated_at,
+                                seq=excluded.seq
+                            """,
+                            row,
+                        )
+                        applied += 1
+                    elif kind == "delete":
+                        sid = op.get("id")
+                        if not valid_id(sid):
+                            skipped += 1
+                            continue
+                        raw_ts = op.get("deletedAt") if op.get("deletedAt") is not None else op.get("deleted_at")
+                        ts = raw_ts if isinstance(raw_ts, int) and not isinstance(raw_ts, bool) else now_ms
+                        if ts < MIN_VALID_TS:
+                            ts = now_ms
+                        ts = clamp_ts(ts, now_ms)
+                        seq = self._next_seq_locked(cur)
+                        cur.execute(
+                            "INSERT INTO tombstones(id, deleted_at, seq) VALUES(?, ?, ?) "
+                            "ON CONFLICT(id) DO UPDATE SET deleted_at=MAX(deleted_at, excluded.deleted_at), "
+                            "seq=MAX(seq, excluded.seq)",
+                            (sid, ts, seq),
+                        )
+                        cur.execute("DELETE FROM sessions WHERE id=? AND updated_at <= ?", (sid, ts))
+                        deleted += 1
+                    else:
                         skipped += 1
-                        continue
-                    ts = op.get("deletedAt") or op.get("deleted_at") or now_ms
-                    if not isinstance(ts, int) or ts < 10**12:
-                        ts = now_ms
-                    cur.execute(
-                        "INSERT INTO tombstones(id, deleted_at) VALUES(?, ?) "
-                        "ON CONFLICT(id) DO UPDATE SET deleted_at=MAX(deleted_at, excluded.deleted_at)",
-                        (sid, ts),
-                    )
-                    cur.execute("DELETE FROM sessions WHERE id=? AND updated_at <= ?", (sid, ts))
-                    deleted += 1
-                else:
-                    skipped += 1
-            self._conn.commit()
+                self._maybe_cleanup_tombstones_locked(cur, now_ms)
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+
             if applied or deleted:
-                self._maybe_backup_locked()
+                self._maybe_rolling_backup_locked(now_ms)
         return {"applied": applied, "deleted": deleted, "skipped": skipped}
 
     def list_sessions(self) -> list[dict]:
@@ -241,8 +332,8 @@ class Store:
             rows = self._conn.execute(
                 """
                 SELECT id, planned_sec, actual_sec, started_at, ended_at, completed,
-                       evaluation, device, created_at, updated_at
-                FROM sessions ORDER BY started_at DESC, created_at DESC LIMIT 2000
+                       evaluation, device, created_at, updated_at, seq
+                FROM sessions ORDER BY started_at DESC, ended_at DESC, seq DESC LIMIT 10000
                 """
             ).fetchall()
         return [
@@ -257,28 +348,64 @@ class Store:
                 "device": r["device"],
                 "createdAt": r["created_at"],
                 "updatedAt": r["updated_at"],
+                "seq": r["seq"],
             }
             for r in rows
         ]
 
-    # ---- 每日备份（每天首次写入时做一次，保留最近 KEEP_BACKUPS 份）----
-    def _maybe_backup_locked(self) -> None:
+    def reset_all(self) -> None:
+        """仅测试模式调用：清空全部会话与墓碑。"""
+        with self._lock:
+            self._conn.execute("DELETE FROM sessions")
+            self._conn.execute("DELETE FROM tombstones")
+            self._conn.commit()
+
+    # ---- 备份与清理 ----
+    def _snapshot_locked(self, target: Path) -> None:
+        tmp = target.with_suffix(".tmp")
+        tmp.unlink(missing_ok=True)
+        dst = sqlite3.connect(str(tmp))
+        try:
+            self._conn.backup(dst)
+        finally:
+            dst.close()
+        os.replace(tmp, target)
+
+    def _prune_daily_backups_locked(self) -> None:
+        # latest.db 不匹配 lulu-*.db，不会误删滚动备份
+        olds = sorted(BACKUP_DIR.glob("lulu-*.db"))
+        for old in olds[:-KEEP_BACKUPS]:
+            old.unlink(missing_ok=True)
+
+    def _backup_pre_write_locked(self, now_ms: int) -> None:
+        """每天第一次写入前生成快照（文件名按当天日期），当日已存在则不覆盖。"""
         try:
             BACKUP_DIR.mkdir(parents=True, exist_ok=True)
-            target = BACKUP_DIR / ("lulu-%s.db" % time.strftime("%Y%m%d"))
-            if target.exists():
+            target = BACKUP_DIR / ("lulu-%s.db" % time.strftime("%Y%m%d", time.localtime(now_ms / 1000)))
+            if not target.exists():
+                self._snapshot_locked(target)
+            self._prune_daily_backups_locked()
+        except Exception:
+            logger.exception("[lulu] daily pre-write backup failed")
+
+    def _maybe_rolling_backup_locked(self, now_ms: int) -> None:
+        try:
+            if now_ms - self._last_rolling_backup_ms < ROLLING_BACKUP_INTERVAL_MS:
                 return
-            dst = sqlite3.connect(str(target))
-            try:
-                self._conn.backup(dst)
-            finally:
-                dst.close()
-            olds = sorted(BACKUP_DIR.glob("lulu-*.db"))
-            for old in olds[:-KEEP_BACKUPS]:
-                old.unlink(missing_ok=True)
-        except Exception as exc:  # 备份失败不影响主流程
-            sys.stdout.write("[lulu] backup failed: %r\n" % (exc,))
-            sys.stdout.flush()
+            BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+            self._snapshot_locked(BACKUP_DIR / "latest.db")
+            self._last_rolling_backup_ms = now_ms
+        except Exception:
+            logger.exception("[lulu] rolling backup failed")
+
+    def _maybe_cleanup_tombstones_locked(self, cur: sqlite3.Cursor, now_ms: int) -> None:
+        if now_ms - self._last_tombstone_cleanup_ms < 3600 * 1000:
+            return
+        self._last_tombstone_cleanup_ms = now_ms
+        cur.execute(
+            "DELETE FROM tombstones WHERE deleted_at < ? AND id NOT IN (SELECT id FROM sessions)",
+            (now_ms - TOMBSTONE_TTL_MS,),
+        )
 
     def close(self) -> None:
         with self._lock:
@@ -289,29 +416,136 @@ STORE: Store | None = None
 
 
 # --------------------------------------------------------------------------
+# 限流（按来源 IP 的简单滑动窗口，防公网脚本高频刷接口）
+# --------------------------------------------------------------------------
+class RateLimiter:
+    def __init__(self, limit: int, window_sec: int) -> None:
+        self.limit = limit
+        self.window_sec = window_sec
+        self._hits: dict[str, deque] = defaultdict(deque)
+        self._lock = threading.Lock()
+
+    def allow(self, key: str) -> bool:
+        now = time.monotonic()
+        with self._lock:
+            dq = self._hits[key]
+            cutoff = now - self.window_sec
+            while dq and dq[0] < cutoff:
+                dq.popleft()
+            if len(dq) >= self.limit:
+                return False
+            dq.append(now)
+            if len(self._hits) > 10000:  # 防止伪造来源撑爆字典
+                for k in list(self._hits.keys())[:2000]:
+                    if not self._hits[k]:
+                        del self._hits[k]
+            return True
+
+
+SYNC_LIMITER = RateLimiter(RATE_MAX_SYNC_PER_WINDOW, RATE_WINDOW_SEC)
+
+
+# --------------------------------------------------------------------------
 # HTTP 层
 # --------------------------------------------------------------------------
+CSP = (
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data:; font-src 'self'; connect-src 'self'; media-src 'self'; "
+    "manifest-src 'self'; worker-src 'self'; frame-ancestors 'none'; "
+    "base-uri 'none'; form-action 'self'"
+)
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "lulu/" + VERSION
     protocol_version = "HTTP/1.1"
 
+    def setup(self) -> None:
+        super().setup()
+        self.connection.settimeout(REQUEST_TIMEOUT_SEC)
+
+    # ---- 日志与通用头 ----
     def log_message(self, fmt: str, *args) -> None:
-        sys.stdout.write("%s - %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), fmt % args))
-        sys.stdout.flush()
+        logger.info("%s - %s", self.client_address[0] if self.client_address else "-", fmt % args)
+
+    def end_headers(self) -> None:
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "strict-origin-when-cross-origin")
+        self.send_header("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+        self.send_header("Content-Security-Policy", CSP)
+        super().end_headers()
+
+    # ---- 统一异常兜底：任何异常都回明确 HTTP 响应，不让客户端干等 ----
+    def _safe(self, fn) -> None:
+        try:
+            fn()
+        except HttpError as e:
+            if e.close:
+                self.close_connection = True
+            try:
+                self._send_json({"error": e.message}, e.status)
+            except OSError:
+                self.close_connection = True
+        except (BrokenPipeError, ConnectionResetError, socket.timeout, TimeoutError, ConnectionAbortedError):
+            self.close_connection = True
+        except Exception:
+            logger.error("Unhandled error on %s %s\n%s", self.command, self.path, traceback.format_exc())
+            self.close_connection = True
+            try:
+                self._send_json({"error": "internal server error"}, HTTPStatus.INTERNAL_SERVER_ERROR)
+            except OSError:
+                pass
+
+    def _client_ip(self) -> str:
+        # 只信 Cloudflare 与 nginx 显式传递的真实来源头，避免客户端随意伪造 XFF 绕过限流
+        cf = self.headers.get("CF-Connecting-IP")
+        if cf:
+            return cf.strip()
+        rip = self.headers.get("X-Real-IP")
+        if rip:
+            return rip.strip()
+        return self.client_address[0] if self.client_address else "unknown"
+
+    def _check_auth(self) -> None:
+        if not API_KEY:
+            return
+        key = self.headers.get("X-Lulu-Key", "")
+        if not hmac.compare_digest(key, API_KEY):
+            raise HttpError(HTTPStatus.UNAUTHORIZED, "unauthorized")
+
+    def _require_store(self) -> Store:
+        if STORE is None:
+            raise HttpError(HTTPStatus.SERVICE_UNAVAILABLE, "store not ready")
+        return STORE
 
     # ---- 响应工具 ----
-    def _send_json(self, obj, status: int = HTTPStatus.OK) -> None:
+    def _send_json(self, obj, status: int = HTTPStatus.OK, extra_headers: dict | None = None) -> None:
         body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        if extra_headers:
+            for k, v in extra_headers.items():
+                self.send_header(k, v)
+        if self.close_connection:
+            self.send_header("Connection", "close")
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(body)
 
     def _send_file(self, path: Path, cache: str) -> None:
         try:
+            st = path.stat()
+            etag = '"%x-%x"' % (st.st_mtime_ns, st.st_size)
+            inm = self.headers.get("If-None-Match")
+            if inm and etag in [x.strip() for x in inm.split(",")]:
+                self.send_response(HTTPStatus.NOT_MODIFIED)
+                self.send_header("ETag", etag)
+                self.send_header("Cache-Control", cache)
+                self.end_headers()
+                return
             data = path.read_bytes()
         except OSError:
             self._send_json({"error": "not found"}, HTTPStatus.NOT_FOUND)
@@ -321,65 +555,84 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", cache)
-        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("ETag", etag)
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(data)
 
-    def _read_body(self) -> bytes | None:
-        """读取请求体；超限返回 None（调用方回 413）。"""
-        try:
-            length = int(self.headers.get("Content-Length") or 0)
-        except ValueError:
+    def _read_body(self) -> bytes:
+        raw_len = self.headers.get("Content-Length")
+        if raw_len is None or raw_len.strip() == "":
             return b""
-        if length <= 0:
-            return b""
+        s = raw_len.strip()
+        if not CONTENT_LENGTH_RE.fullmatch(s):
+            raise HttpError(HTTPStatus.BAD_REQUEST, "invalid Content-Length", close=True)
+        length = int(s)
         if length > MAX_BODY:
-            # 丢弃过量数据会破坏 keep-alive，直接关闭连接
-            self.close_connection = True
-            return None
-        return self.rfile.read(length)
+            raise HttpError(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "payload too large", close=True)
+        if length == 0:
+            return b""
+        buf = bytearray()
+        while len(buf) < length:
+            chunk = self.rfile.read(length - len(buf))
+            if not chunk:
+                raise HttpError(HTTPStatus.BAD_REQUEST, "incomplete body", close=True)
+            buf.extend(chunk)
+        return bytes(buf)
 
     # ---- GET / HEAD ----
     def do_GET(self) -> None:
-        self._route_get()
+        self._safe(self._route_get)
 
     def do_HEAD(self) -> None:
-        self._route_get()
+        self._safe(self._route_get)
+
+    def do_OPTIONS(self) -> None:
+        # 不返回 Access-Control-Allow-Origin：同源策略天然拦截跨站预检请求
+        self.send_response(HTTPStatus.NO_CONTENT)
+        self.send_header("Allow", "GET, HEAD, POST, OPTIONS")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
 
     def _route_get(self) -> None:
-        parsed = urllib.parse.urlsplit(self.path)
-        path = urllib.parse.unquote(parsed.path)
+        raw_path = urllib.parse.unquote(urllib.parse.urlsplit(self.path).path)
+        if "\x00" in raw_path or "\\" in raw_path:
+            raise HttpError(HTTPStatus.BAD_REQUEST, "bad path")
+        path = raw_path
 
         if path == "/api/health":
             self._send_json(
-                {"ok": True, "service": "lulu", "version": VERSION, "time": int(time.time() * 1000)}
+                {"ok": True, "service": "lulu", "version": VERSION, "time": now_ms_of()}
             )
             return
         if path == "/api/sessions":
-            assert STORE is not None
-            self._send_json({"ok": True, "sessions": STORE.list_sessions()})
+            self._check_auth()
+            store = self._require_store()
+            self._send_json({"ok": True, "sessions": store.list_sessions()})
             return
         if path.startswith("/api/"):
-            self._send_json({"error": "not found"}, HTTPStatus.NOT_FOUND)
-            return
+            raise HttpError(HTTPStatus.NOT_FOUND, "not found")
 
-        # 静态文件：只允许读取 WEB_DIR 内的路径
-        rel = "/index.html" if path == "/" else posixpath.normpath(path)
-        if rel.startswith("..") or "\x00" in rel:
-            self._send_json({"error": "bad path"}, HTTPStatus.BAD_REQUEST)
-            return
+        # 静态文件：拒绝路径穿越，且解析后必须位于 WEB_DIR 内
+        parts = path.split("/")
+        if ".." in parts:
+            raise HttpError(HTTPStatus.BAD_REQUEST, "bad path")
+        norm = posixpath.normpath(path)
+        if norm.startswith(".."):
+            raise HttpError(HTTPStatus.BAD_REQUEST, "bad path")
+        rel = "/index.html" if norm == "/" else norm
         web_root = WEB_DIR.resolve()
-        target = (WEB_DIR / rel.lstrip("/")).resolve()
-        if not str(target).startswith(str(web_root)) or not target.is_file():
+        target = (web_root / rel.lstrip("/")).resolve()
+        inside = target.is_relative_to(web_root)
+
+        if not (inside and target.is_file()):
             # SPA 兜底：非资源路径回退到 index.html
-            if "." not in posixpath.basename(rel):
-                index = WEB_DIR / "index.html"
+            if "." not in posixpath.basename(rel) and inside:
+                index = web_root / "index.html"
                 if index.is_file():
                     self._send_file(index, "no-cache")
                     return
-            self._send_json({"error": "not found"}, HTTPStatus.NOT_FOUND)
-            return
+            raise HttpError(HTTPStatus.NOT_FOUND, "not found")
 
         if rel.startswith(IMMUTABLE_PREFIXES):
             cache = "public, max-age=31536000, immutable"
@@ -391,74 +644,135 @@ class Handler(BaseHTTPRequestHandler):
 
     # ---- POST ----
     def do_POST(self) -> None:
-        body = self._read_body()
-        parsed = urllib.parse.urlsplit(self.path)
-        path = urllib.parse.unquote(parsed.path)
-        if body is None:
-            self._send_json({"error": "payload too large"}, HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
+        self._safe(self._route_post)
+
+    def _route_post(self) -> None:
+        path = urllib.parse.unquote(urllib.parse.urlsplit(self.path).path)
+        if path == "/api/test-reset":
+            if not TEST_MODE:
+                raise HttpError(HTTPStatus.NOT_FOUND, "not found")
+            self._read_body()
+            self._require_store().reset_all()
+            self._send_json({"ok": True, "sessions": []})
             return
+
+        if path == "/api/test-boom":
+            if not TEST_MODE:
+                raise HttpError(HTTPStatus.NOT_FOUND, "not found")
+            self._read_body()
+            raise RuntimeError("test-boom injected exception")
+
         if path != "/api/sync":
-            self._send_json({"error": "not found"}, HTTPStatus.NOT_FOUND)
-            return
+            self.close_connection = True
+            raise HttpError(HTTPStatus.NOT_FOUND, "not found", close=True)
+
+        # 强制 application/json：跨站表单/text/plain 无法触发同步写入（CSRF 防护）
+        ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+        if ctype != "application/json":
+            self.close_connection = True
+            raise HttpError(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, "Content-Type must be application/json", close=True)
+
+        if not SYNC_LIMITER.allow(self._client_ip()):
+            raise HttpError(HTTPStatus.TOO_MANY_REQUESTS, "rate limit exceeded")
+
+        self._check_auth()
+        body = self._read_body()
         try:
             payload = json.loads(body.decode("utf-8") or "{}")
         except (UnicodeDecodeError, json.JSONDecodeError):
-            self._send_json({"error": "invalid json"}, HTTPStatus.BAD_REQUEST)
-            return
+            raise HttpError(HTTPStatus.BAD_REQUEST, "invalid json")
         ops = payload.get("ops", []) if isinstance(payload, dict) else None
         if not isinstance(ops, list):
-            self._send_json({"error": "ops must be a list"}, HTTPStatus.BAD_REQUEST)
-            return
+            raise HttpError(HTTPStatus.BAD_REQUEST, "ops must be a list")
         if len(ops) > MAX_OPS:
-            self._send_json({"error": "too many ops"}, HTTPStatus.BAD_REQUEST)
-            return
-        assert STORE is not None
-        result = STORE.apply_ops(ops)
+            raise HttpError(HTTPStatus.BAD_REQUEST, "too many ops")
+        delete_count = sum(1 for o in ops if isinstance(o, dict) and (o.get("op") or o.get("type")) == "delete")
+        if delete_count > MAX_DELETES_PER_BATCH:
+            raise HttpError(HTTPStatus.BAD_REQUEST, "too many delete ops in one batch")
+
+        store = self._require_store()
+        result = store.apply_ops(ops)
         self._send_json(
             {
                 "ok": True,
-                "serverTime": int(time.time() * 1000),
+                "serverTime": now_ms_of(),
                 "result": result,
-                "sessions": STORE.list_sessions(),
+                "sessions": store.list_sessions(),
             }
         )
 
     # ---- 其他方法 ----
+    def _method_not_allowed(self) -> None:
+        # 有未读 body 时直接关闭连接，避免破坏 keep-alive 流
+        self.close_connection = True
+        self._send_json({"error": "method not allowed"}, HTTPStatus.METHOD_NOT_ALLOWED)
+
     def do_PUT(self) -> None:
-        self._read_body()
-        self._method_not_allowed()
+        self._safe(self._method_not_allowed)
 
     def do_PATCH(self) -> None:
-        self._read_body()
-        self._method_not_allowed()
+        self._safe(self._method_not_allowed)
 
     def do_DELETE(self) -> None:
-        self._read_body()
-        self._method_not_allowed()
-
-    def _method_not_allowed(self) -> None:
-        self._send_json({"error": "method not allowed"}, HTTPStatus.METHOD_NOT_ALLOWED)
+        self._safe(self._method_not_allowed)
 
 
 class Server(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
+    request_queue_size = 64
+    _slots = threading.BoundedSemaphore(MAX_CONCURRENT_THREADS)
+
+    def process_request(self, request, client_address) -> None:
+        if not self._slots.acquire(blocking=False):
+            # 并发已满：关闭新连接，保护弱服务器
+            request.close()
+            return
+        try:
+            super().process_request(request, client_address)
+        except Exception:
+            self._slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._slots.release()
+
+
+def _setup_logging() -> None:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    log_path = Path(os.environ.get("LULU_LOG_FILE", str(DATA_DIR / "lulu.log")))
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    handler = RotatingFileHandler(str(log_path), maxBytes=5 * 1024 * 1024, backupCount=3, encoding="utf-8")
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+    logger.addHandler(handler)
+    logger.setLevel(logging.INFO)
+    logger.propagate = False
 
 
 def main() -> None:
     global STORE
+    _setup_logging()
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     STORE = Store(DB_PATH)
     srv = Server((HOST, PORT), Handler)
-    sys.stdout.write(f"[lulu] v{VERSION} listening on http://{HOST}:{PORT} (db={DB_PATH})\n")
-    sys.stdout.flush()
+
+    def _on_signal(signum, frame):
+        threading.Thread(target=srv.shutdown, daemon=True).start()
+
+    signal.signal(signal.SIGTERM, _on_signal)
+    signal.signal(signal.SIGINT, _on_signal)
+
+    logger.info("[lulu] v%s listening on http://%s:%s (db=%s, api_key=%s)",
+                VERSION, HOST, PORT, DB_PATH, "on" if API_KEY else "off")
     try:
         srv.serve_forever()
-    except KeyboardInterrupt:
-        pass
     finally:
         srv.server_close()
         STORE.close()
+        logger.info("[lulu] server shut down cleanly")
 
 
 if __name__ == "__main__":

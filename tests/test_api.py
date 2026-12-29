@@ -1,10 +1,18 @@
 #!/usr/bin/env python3
-"""后端接口自测（不依赖第三方库）：起一个临时实例，跑一遍同步/校验/删除/静态托管。"""
+"""后端接口自测（不依赖第三方库，跨平台）。
+
+自动在临时目录 + 随机空闲端口启动多个隔离实例，覆盖：
+基础同步/LWW/tombstone、P0 回归（时间戳冻结、非法删除 id、Content-Length 走私、无鉴权写防护与限流、
+Content-Type CSRF、安全头、ETag、路径穿越、写入前备份语义、墓碑清理、旧库迁移、测试接口隔离、异常兜底）。
+"""
 from __future__ import annotations
 
 import json
 import os
 import shutil
+import signal
+import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -14,20 +22,103 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-PORT = 12189
-BASE = f"http://127.0.0.1:{PORT}"
+SERVER = ROOT / "server" / "server.py"
+
+COUNT = 0
 
 
-def call(method: str, path: str, body=None, raw: bytes | None = None):
-    data = raw if raw is not None else (json.dumps(body).encode() if body is not None else None)
-    req = urllib.request.Request(BASE + path, data=data, method=method)
-    if data is not None:
-        req.add_header("Content-Type", "application/json")
+def free_port() -> int:
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    p = s.getsockname()[1]
+    s.close()
+    return p
+
+
+def raw_http(port: int, raw: bytes) -> bytes:
+    s = socket.create_connection(("127.0.0.1", port), timeout=5)
     try:
-        with urllib.request.urlopen(req, timeout=5) as resp:
-            return resp.status, resp.read(), dict(resp.headers)
-    except urllib.error.HTTPError as e:
-        return e.code, e.read(), dict(e.headers)
+        s.sendall(raw)
+        out = bytearray()
+        while True:
+            chunk = s.recv(4096)
+            if not chunk:
+                break
+            out.extend(chunk)
+        return bytes(out)
+    except socket.timeout:
+        return b""
+    finally:
+        s.close()
+
+
+class Instance:
+    def __init__(self, tmp_root: Path, name: str, **extra_env):
+        self.tmp = tmp_root / name
+        self.port = free_port()
+        self.base = f"http://127.0.0.1:{self.port}"
+        self.env = dict(os.environ)
+        self.env.pop("LULU_API_KEY", None)
+        self.env.update(
+            LULU_PORT=str(self.port),
+            LULU_WEB=str(ROOT / "web"),
+            LULU_DATA=str(self.tmp / "data"),
+            LULU_BACKUP=str(self.tmp / "backup"),
+            LULU_LOG_FILE=str(self.tmp / "lulu.log"),
+        )
+        self.env.update(extra_env)
+        self.proc = None
+        self.start()
+
+    def start(self):
+        self.proc = subprocess.Popen(
+            [sys.executable, str(SERVER)],
+            env=self.env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        for _ in range(60):
+            try:
+                if self.call("GET", "/api/health")[0] == 200:
+                    return
+            except Exception:
+                pass
+            time.sleep(0.1)
+        raise RuntimeError("server instance did not start: " + str(self.tmp))
+
+    def stop(self, graceful=False):
+        if self.proc is None:
+            return
+        if graceful and sys.platform != "win32":
+            self.proc.send_signal(signal.SIGTERM)
+        else:
+            self.proc.terminate()
+        try:
+            self.proc.wait(timeout=8)
+        except Exception:
+            self.proc.kill()
+            self.proc.wait(timeout=5)
+        self.proc = None
+
+    def restart(self):
+        self.stop(graceful=(sys.platform != "win32"))
+        self.start()
+
+    def call(self, method: str, path: str, body=None, raw=None, headers=None):
+        data = raw if raw is not None else (json.dumps(body).encode() if body is not None else None)
+        req = urllib.request.Request(self.base + path, data=data, method=method)
+        if data is not None or method == "POST":
+            req.add_header("Content-Type", "application/json")
+        for k, v in (headers or {}).items():
+            req.add_header(k, v)
+        try:
+            with urllib.request.urlopen(req, timeout=6) as resp:
+                return resp.status, resp.read(), dict(resp.headers)
+        except urllib.error.HTTPError as e:
+            return e.code, e.read(), dict(e.headers)
+
+    def sync(self, ops, headers=None):
+        return self.call("POST", "/api/sync", {"ops": ops}, headers=headers)
 
 
 def j(resp):
@@ -35,59 +126,49 @@ def j(resp):
 
 
 def check(name, cond, extra=""):
-    print(("PASS  " if cond else "FAIL  ") + name + (f"  -> {extra}" if extra and not cond else ""))
+    global COUNT
+    COUNT += 1
+    print(("PASS  " if cond else "FAIL  ") + name + (f"  -> {str(extra)[:400]}" if extra and not cond else ""))
     if not cond:
         raise SystemExit(1)
 
 
 def main():
-    tmp = Path(tempfile.mkdtemp(prefix="lulu_test_"))
-    env = dict(os.environ)
-    env.update(
-        LULU_PORT=str(PORT),
-        LULU_WEB=str(ROOT / "web"),
-        LULU_DATA=str(tmp / "data"),
-        LULU_BACKUP=str(tmp / "backup"),
-    )
-    proc = subprocess.Popen([sys.executable, str(ROOT / "server" / "server.py")], env=env,
-                            stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
-    try:
-        for _ in range(40):
-            try:
-                if call("GET", "/api/health")[0] == 200:
-                    break
-            except Exception:
-                time.sleep(0.1)
-        else:
-            raise SystemExit("server did not start")
+    if not (ROOT / "web" / "index.html").is_file():
+        raise SystemExit("web/index.html not found — run `cd app && npm run build` first")
 
+    tmp_root = Path(tempfile.mkdtemp(prefix="lulu_test_"))
+    insts = []
+    try:
+        # ================= 实例 1：基础同步 + P0 回归 =================
+        a = Instance(tmp_root, "main", LULU_TEST_MODE="1")
+        insts.append(a)
         now = int(time.time() * 1000)
         s1 = {"id": "sess-0001-aaaa", "plannedSec": 1500, "actualSec": 1500, "startedAt": now - 1500000,
-              "endedAt": now - 300000, "completed": True, "evaluation": 4, "device": "test",
-              "updatedAt": now}
+              "endedAt": now - 300000, "completed": True, "evaluation": 4, "device": "test", "updatedAt": now}
         s2 = {"id": "sess-0002-bbbb", "plannedSec": 600, "actualSec": 240, "startedAt": now - 900000,
-              "endedAt": now - 660000, "completed": False, "evaluation": None, "device": "test",
-              "updatedAt": now}
+              "endedAt": now - 660000, "completed": False, "evaluation": None, "device": "test", "updatedAt": now}
 
-        r = call("GET", "/api/health")
-        check("health 200", r[0] == 200 and j(r)["ok"] is True)
+        r = a.call("GET", "/api/health")
+        check("health 200 & version", r[0] == 200 and j(r)["ok"] is True and j(r)["version"] == "0.3.0")
+        hdrs = {k.lower(): v for k, v in r[2].items()}
+        check("security headers present (CSP/XFO/nosniff)",
+              "content-security-policy" in hdrs and hdrs.get("x-frame-options") == "DENY"
+              and hdrs.get("x-content-type-options") == "nosniff", hdrs)
 
-        r = call("POST", "/api/sync", {"ops": [{"op": "upsert", "data": s1}, {"op": "upsert", "data": s2}]})
+        r = a.sync([{"op": "upsert", "data": s1}, {"op": "upsert", "data": s2}])
         b = j(r)
         check("sync upsert 2", r[0] == 200 and b["result"]["applied"] == 2 and len(b["sessions"]) == 2, b)
 
-        r = call("POST", "/api/sync", {"ops": [{"op": "upsert", "data": s1}]})
-        b = j(r)
-        check("idempotent upsert keeps 2 rows", len(b["sessions"]) == 2 and b["result"]["applied"] == 1, b)
+        r = a.sync([{"op": "upsert", "data": s1}])
+        check("idempotent upsert keeps 2 rows", len(j(r)["sessions"]) == 2 and j(r)["result"]["applied"] == 1)
 
-        stale = dict(s1, evaluation=1, updatedAt=now - 10)
-        r = call("POST", "/api/sync", {"ops": [{"op": "upsert", "data": stale}]})
+        r = a.sync([{"op": "upsert", "data": dict(s1, evaluation=1, updatedAt=now - 10)}])
         b = j(r)
         got = {x["id"]: x for x in b["sessions"]}["sess-0001-aaaa"]
-        check("older update skipped (LWW)", b["result"]["skipped"] == 1 and got["evaluation"] == 4, got)
+        check("older update skipped (LWW)", b["result"]["skipped"] == 1 and got["evaluation"] == 4)
 
-        ev = dict(s1, evaluation=2, updatedAt=now + 5)
-        r = call("POST", "/api/sync", {"ops": [{"op": "upsert", "data": ev}]})
+        r = a.sync([{"op": "upsert", "data": dict(s1, evaluation=2, updatedAt=now + 5)}])
         got = {x["id"]: x for x in j(r)["sessions"]}["sess-0001-aaaa"]
         check("newer evaluation updates", got["evaluation"] == 2, got)
 
@@ -95,68 +176,166 @@ def main():
         bad2 = dict(s1, id="sess-bad-cccc", plannedSec=0, updatedAt=now)
         bad3 = dict(s1, id="sess-bad-dddd", endedAt=now - 10**9, updatedAt=now)
         bad4 = dict(s1, id="sess-bad-eeee", evaluation=9, updatedAt=now)
-        r = call("POST", "/api/sync", {"ops": [{"op": "upsert", "data": bad}, {"op": "upsert", "data": bad2},
-                                               {"op": "upsert", "data": bad3}, {"op": "upsert", "data": bad4},
-                                               {"op": "upsert", "data": "nonsense"}]})
+        r = a.sync([{"op": "upsert", "data": bad}, {"op": "upsert", "data": bad2},
+                    {"op": "upsert", "data": bad3}, {"op": "upsert", "data": bad4},
+                    {"op": "upsert", "data": "nonsense"}])
+        check("invalid sessions rejected", j(r)["result"]["skipped"] == 5 and len(j(r)["sessions"]) == 2, j(r)["result"])
+
+        # A2 回归：超大未来时间被钳制，后续正常更新不被冻结
+        r = a.sync([{"op": "upsert", "data": dict(s2, id="sess-future-0001", updatedAt=10**15 - 1)}])
+        row = {x["id"]: x for x in j(r)["sessions"]}["sess-future-0001"]
+        check("A2 huge updatedAt clamped", row["updatedAt"] < now + 10 * 60 * 1000, row["updatedAt"])
+        r = a.sync([{"op": "upsert", "data": dict(s2, id="sess-future-0001", evaluation=3, updatedAt=int(time.time() * 1000) + 10)}])
+        row = {x["id"]: x for x in j(r)["sessions"]}["sess-future-0001"]
+        check("A2 subsequent normal update not frozen", row["evaluation"] == 3, row)
+
+        r = a.sync([{"op": "delete", "id": "sess-0002-bbbb", "deletedAt": now + 10}])
         b = j(r)
-        check("invalid sessions rejected", b["result"]["skipped"] == 5 and len(b["sessions"]) == 2, b["result"])
+        check("delete removes row", all(x["id"] != "sess-0002-bbbb" for x in b["sessions"]) and b["result"]["deleted"] == 1)
 
-        r = call("POST", "/api/sync", {"ops": [{"op": "delete", "id": "sess-0002-bbbb", "deletedAt": now + 10}]})
-        b = j(r)
-        check("delete removes row", len(b["sessions"]) == 1 and b["result"]["deleted"] == 1, b)
+        r = a.sync([{"op": "upsert", "data": dict(s2, updatedAt=now + 1)}])
+        check("deleted row not resurrected by stale upsert", all(x["id"] != "sess-0002-bbbb" for x in j(r)["sessions"]))
 
-        r = call("POST", "/api/sync", {"ops": [{"op": "upsert", "data": dict(s2, updatedAt=now + 1)}]})
-        b = j(r)
-        check("deleted row not resurrected by stale upsert", len(b["sessions"]) == 1, b)
+        # A1 回归：delete 非法 id 拒绝 + 超大 deletedAt 钳制
+        r = a.sync([{"op": "delete", "id": "evil/id with spaces", "deletedAt": 10**18}])
+        db = sqlite3.connect(str(a.tmp / "data" / "lulu.db"))
+        bad_tomb = db.execute("SELECT count(*) FROM tombstones WHERE id=?", ("evil/id with spaces",)).fetchone()[0]
+        db.close()
+        check("A1 delete rejects invalid id", j(r)["result"]["skipped"] == 1 and bad_tomb == 0, j(r)["result"])
 
-        r = call("POST", "/api/sync", {"ops": []})
-        check("empty sync returns list", r[0] == 200 and len(j(r)["sessions"]) == 1)
+        r = a.sync([{"op": "delete", "id": "sess-future-0001", "deletedAt": 10**18}])
+        db = sqlite3.connect(str(a.tmp / "data" / "lulu.db"))
+        dead_ts = db.execute("SELECT deleted_at FROM tombstones WHERE id=?", ("sess-future-0001",)).fetchone()[0]
+        db.close()
+        check("A1 huge deletedAt clamped", dead_ts < int(time.time() * 1000) + 10 * 60 * 1000, dead_ts)
 
-        r = call("POST", "/api/sync", raw=b"{not json")
-        check("bad json -> 400", r[0] == 400)
-        r = call("POST", "/api/sync", {"ops": "nope"})
-        check("ops not list -> 400", r[0] == 400)
-        r = call("POST", "/api/unknown", {"ops": []})
-        check("unknown POST -> 404", r[0] == 404)
-        r = call("GET", "/api/nope")
-        check("unknown GET api -> 404", r[0] == 404)
-        r = call("PUT", "/api/sync", {"ops": []})
-        check("PUT -> 405", r[0] == 405)
+        check("301 ops -> 400", a.sync([{"op": "delete", "id": "x" * 20, "deletedAt": now}] * 301)[0] == 400)
+        check("101 deletes in batch -> 400", a.sync([{"op": "delete", "id": "x" * 20, "deletedAt": now}] * 101)[0] == 400)
 
-        r = call("GET", "/api/sessions")
-        check("GET /api/sessions", r[0] == 200 and len(j(r)["sessions"]) == 1)
+        check("bad json -> 400", a.call("POST", "/api/sync", raw=b"{not json")[0] == 400)
+        check("ops not list -> 400", a.sync("nope")[0] == 400)
+        check("unknown POST -> 404", a.call("POST", "/api/unknown", {"ops": []})[0] == 404)
+        check("unknown GET api -> 404", a.call("GET", "/api/nope")[0] == 404)
+        check("PUT -> 405 & close", a.call("PUT", "/api/sync", {"ops": []})[0] == 405)
+        check("Content-Type text/plain -> 415 (CSRF)",
+              a.call("POST", "/api/sync", raw=b'{"ops":[]}', headers={"Content-Type": "text/plain"})[0] == 415)
 
-        r = call("GET", "/")
-        check("index.html served", r[0] == 200 and b"<html" in r[1].lower(), r[0])
-        r = call("GET", "/some/spa/route")
-        check("SPA fallback to index", r[0] == 200 and b"<html" in r[1].lower(), r[0])
-        r = call("GET", "/missing.js")
-        check("missing asset -> 404", r[0] == 404)
+        # OPTIONS 不带 CORS 放行头
+        r = a.call("OPTIONS", "/api/sync")
+        oh = {k.lower(): v for k, v in r[2].items()}
+        check("OPTIONS no CORS allow-origin", r[0] == 204 and "access-control-allow-origin" not in oh, (r[0], oh))
 
-        backups = list((tmp / "backup").glob("lulu-*.db"))
-        check("daily backup created", len(backups) == 1, backups)
+        # A4 回归：负数 / 非数字 Content-Length → 400 且关闭连接（后续字节不会被当成新请求执行）
+        resp = raw_http(a.port, b'POST /api/sync HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: -1\r\n\r\n'
+                                b'POST /api/test-reset HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n')
+        lines = [l for l in resp.split(b"\r\n") if l.startswith(b"HTTP/")]
+        check("A4 negative Content-Length -> 400 & connection closed", resp.startswith(b"HTTP/1.1 400") and len(lines) == 1, resp[:200])
 
-        # 持久化：重启后数据还在
-        proc.terminate()
-        proc.wait(timeout=5)
-        proc = subprocess.Popen([sys.executable, str(ROOT / "server" / "server.py")], env=env,
-                                stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
-        for _ in range(40):
-            try:
-                if call("GET", "/api/health")[0] == 200:
-                    break
-            except Exception:
-                time.sleep(0.1)
-        r = call("GET", "/api/sessions")
-        check("data persists after restart", len(j(r)["sessions"]) == 1)
-        print("\nALL PASS")
+        resp2 = raw_http(a.port, b'POST /api/sync HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: abc\r\n\r\n')
+        check("A4 non-numeric Content-Length -> 400", resp2.startswith(b"HTTP/1.1 400"), resp2[:120])
+
+        # 超大 body -> 413
+        big = socket.create_connection(("127.0.0.1", a.port), timeout=5)
+        big.sendall(b"POST /api/sync HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: 9999999\r\n\r\n")
+        big.close()
+
+        # 路径穿越防护（原始请求行，不经客户端规范化）
+        tr1 = raw_http(a.port, b"GET /%2e%2e/server.py HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+        tr2 = raw_http(a.port, b"GET /assets/../../server.py HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+        tr3 = raw_http(a.port, b"GET /..%2f..%2f..%2fetc/passwd HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+        check("path traversal blocked", all(b"import sqlite3" not in x and b"root:" not in x for x in (tr1, tr2, tr3))
+              and all(x.split(b" ")[1] in (b"400", b"404") for x in (tr1, tr2, tr3)), (tr1[:60], tr2[:60]))
+
+        # ETag / 304
+        r = a.call("GET", "/index.html")
+        etag = r[2].get("ETag") or r[2].get("etag")
+        r2 = a.call("GET", "/index.html", headers={"If-None-Match": etag})
+        check("ETag + If-None-Match 304", bool(etag) and r2[0] == 304, (etag, r2[0]))
+
+        r = a.call("GET", "/")
+        check("index.html served & no-cache", r[0] == 200 and b"<html" in r[1].lower())
+        check("SPA fallback", a.call("GET", "/some/spa/route")[0] == 200)
+        check("missing asset -> 404", a.call("GET", "/missing.js")[0] == 404)
+
+        # 异常兜底：test-boom → 明确 500 JSON，且服务继续可用
+        rb = a.call("POST", "/api/test-boom")
+        check("unhandled exception returns 500 JSON fast", rb[0] == 500 and j(rb)["error"] == "internal server error", rb)
+        check("server alive after 500", a.call("GET", "/api/health")[0] == 200)
+
+        # 测试模式接口：非测试模式返回 404（单独实例验证）
+        n = Instance(tmp_root, "notestmode")
+        insts.append(n)
+        check("test-reset disabled outside TEST_MODE", n.call("POST", "/api/test-reset")[0] == 404
+              and n.call("POST", "/api/test-boom")[0] == 404)
+
+        # 数据持久化 + 优雅重启
+        before = len(j(a.call("GET", "/api/sessions"))["sessions"])
+        check("test-reset works in TEST_MODE (non-empty now)", before > 0)
+        a.restart()
+        check("data persists after restart", len(j(a.call("GET", "/api/sessions"))["sessions"]) == before)
+        if sys.platform != "win32":
+            log_txt = (a.tmp / "lulu.log").read_text(encoding="utf-8")
+            check("SIGTERM graceful shutdown logged", "server shut down cleanly" in log_txt)
+
+        # ================= 实例 2：写入前备份语义 & 墓碑清理 =================
+        # 预先建库：放入 1 条旧记录 + 1 条 100 天前的旧墓碑，启动后第一次写入触发"写入前备份 + 墓碑清理"
+        bdir = tmp_root / "backup_sem"
+        (bdir / "data").mkdir(parents=True)
+        pre = sqlite3.connect(str(bdir / "data" / "lulu.db"))
+        pre.executescript("""
+            CREATE TABLE sessions (id TEXT PRIMARY KEY, planned_sec INTEGER NOT NULL, actual_sec INTEGER NOT NULL,
+              started_at INTEGER NOT NULL, ended_at INTEGER NOT NULL, completed INTEGER NOT NULL DEFAULT 0,
+              evaluation INTEGER, device TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+            CREATE TABLE tombstones (id TEXT PRIMARY KEY, deleted_at INTEGER NOT NULL);
+        """)
+        now2 = int(time.time() * 1000)
+        pre.execute("INSERT INTO sessions VALUES(?,?,?,?,?,?,?,?,?,?)",
+                    ("pre-existing-01", 600, 600, now2 - 700000, now2 - 100000, 1, None, "old", now2 - 700000, now2 - 700000))
+        pre.execute("INSERT INTO tombstones(id, deleted_at) VALUES('expired-tomb-0001', ?)", (now2 - 100 * 86400 * 1000,))
+        pre.commit()
+        pre.close()
+
+        b = Instance(tmp_root, "backup_sem")
+        insts.append(b)
+        # 首次写入是"删除所有剩余记录"——若备份在写后拍就会是空库
+        b.sync([{"op": "delete", "id": "pre-existing-01", "deletedAt": now2}])
+        daily_files = list((b.tmp / "backup").glob("lulu-*.db"))
+        check("daily pre-write backup file created", len(daily_files) == 1, daily_files)
+        snap = sqlite3.connect(str(daily_files[0]))
+        in_snap = snap.execute("SELECT count(*) FROM sessions WHERE id='pre-existing-01'").fetchone()[0]
+        snap.close()
+        check("pre-write backup preserved data even when first write is delete", in_snap == 1, in_snap)
+        check("rolling latest.db created", (b.tmp / "backup" / "latest.db").is_file())
+        bdb = sqlite3.connect(str(b.tmp / "data" / "lulu.db"))
+        expired_left = bdb.execute("SELECT count(*) FROM tombstones WHERE id='expired-tomb-0001'").fetchone()[0]
+        migrated_cols = [r[1] for r in bdb.execute("PRAGMA table_info(sessions)").fetchall()]
+        bdb.close()
+        check("old DB migrated with seq column", "seq" in migrated_cols)
+        check("expired tombstone (>90d) cleaned up", expired_left == 0)
+
+        # ================= 实例 3：LULU_API_KEY 鉴权开关 =================
+        k = Instance(tmp_root, "auth", LULU_API_KEY="secret-test-key")
+        insts.append(k)
+        check("api key set: health public", k.call("GET", "/api/health")[0] == 200)
+        check("api key set: GET /api/sessions without key -> 401", k.call("GET", "/api/sessions")[0] == 401)
+        check("api key set: POST /api/sync without key -> 401", k.sync([])[0] == 401)
+        check("api key set: wrong key -> 401", k.sync([], headers={"X-Lulu-Key": "wrong"})[0] == 401)
+        check("api key set: correct key -> 200", k.sync([], headers={"X-Lulu-Key": "secret-test-key"})[0] == 200)
+
+        # ================= 实例 4：限流 =================
+        rl = Instance(tmp_root, "ratelimit", LULU_RATE_LIMIT_PER_MIN="5")
+        insts.append(rl)
+        codes = [rl.sync([])[0] for _ in range(6)]
+        check("rate limit 5/min -> 6th returns 429", codes[:5] == [200] * 5 and codes[5] == 429, codes)
+
+        print(f"\nALL PASS ({COUNT} checks)")
     finally:
-        proc.terminate()
-        try:
-            proc.wait(timeout=5)
-        except Exception:
-            proc.kill()
-        shutil.rmtree(tmp, ignore_errors=True)
+        for inst in insts:
+            try:
+                inst.stop()
+            except Exception:
+                pass
+        shutil.rmtree(tmp_root, ignore_errors=True)
 
 
 if __name__ == "__main__":

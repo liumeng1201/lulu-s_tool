@@ -104,32 +104,85 @@ export const todayStats = computed(() => statsSince(startOfDay(Date.now())))
 export const weekStats = computed(() => statsSince(startOfWeek(Date.now())))
 
 // ---------------------------------------------------------------- 同步
+const SYNC_TIMEOUT_MS = 10000
+const MIN_RETRY_MS = 2000
+const MAX_RETRY_MS = 60000
 let syncing = false
+let retryTimer: number | undefined
+let retryDelay = MIN_RETRY_MS
+/** 服务端与本地时钟的偏移（serverTime - Date.now()），用于生成更接近服务端认可的 updatedAt */
+let clockOffset = 0
+
+export function serverNow(): number {
+  return Date.now() + clockOffset
+}
+
+function getApiKey(): string {
+  try {
+    const v = localStorage.getItem('lulu.apiKey') || (import.meta.env.VITE_LULU_API_KEY as string | undefined) || ''
+    return v.trim()
+  } catch {
+    return ''
+  }
+}
+
+function scheduleRetry(): void {
+  if (retryTimer !== undefined) return
+  retryTimer = window.setTimeout(() => {
+    retryTimer = undefined
+    void syncNow()
+  }, retryDelay)
+  retryDelay = Math.min(MAX_RETRY_MS, retryDelay * 2)
+}
 
 export async function syncNow(): Promise<void> {
   if (syncing) return
+  if (retryTimer !== undefined) {
+    window.clearTimeout(retryTimer)
+    retryTimer = undefined
+  }
   syncing = true
   const sentCount = outbox.value.length
   const sent = outbox.value.slice()
   syncState.value = 'syncing'
+  const ctrl = new AbortController()
+  const timeoutId = window.setTimeout(() => ctrl.abort(), SYNC_TIMEOUT_MS)
   try {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+    const key = getApiKey()
+    if (key) headers['X-Lulu-Key'] = key
     const res = await fetch('/api/sync', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ops: sent })
+      headers,
+      body: JSON.stringify({ ops: sent }),
+      signal: ctrl.signal
     })
     if (!res.ok) throw new Error('http ' + res.status)
-    const data = (await res.json()) as { ok: boolean; sessions: Session[] }
-    if (!data || !data.ok) throw new Error('bad response')
-    serverSessions.value = data.sessions || []
+    const data = (await res.json()) as { ok: boolean; serverTime?: number; sessions: Session[] }
+    if (!data || !data.ok || !Array.isArray(data.sessions)) throw new Error('bad response')
+    if (typeof data.serverTime === 'number' && Number.isFinite(data.serverTime)) {
+      const off = data.serverTime - Date.now()
+      if (Math.abs(off) < 24 * 3600 * 1000) clockOffset = off
+    }
+    // 合并而非直接替换：即使服务端有分页/截断，也不丢本地已缓存的历史
+    const map = new Map<string, Session>()
+    for (const s of serverSessions.value) map.set(s.id, s)
+    for (const s of data.sessions) {
+      const cur = map.get(s.id)
+      if (!cur || s.updatedAt >= cur.updatedAt) map.set(s.id, s)
+    }
+    serverSessions.value = [...map.values()]
     // 请求期间可能又产生了新操作：只移除已提交的前 sentCount 条
     outbox.value = outbox.value.slice(sentCount)
     lastSyncAt.value = Date.now()
     syncState.value = 'idle'
+    retryDelay = MIN_RETRY_MS
     if (outbox.value.length) queueMicrotask(() => void syncNow())
   } catch {
     syncState.value = typeof navigator !== 'undefined' && navigator.onLine === false ? 'offline' : 'error'
+    scheduleRetry()
   } finally {
+    window.clearTimeout(timeoutId)
     syncing = false
   }
 }
@@ -141,13 +194,13 @@ function enqueue(op: Op): void {
 
 // ---------------------------------------------------------------- 会话写入
 export function deleteSession(id: string): void {
-  enqueue({ op: 'delete', id, deletedAt: Date.now() })
+  enqueue({ op: 'delete', id, deletedAt: serverNow() })
 }
 
 export function setEvaluation(id: string, evaluation: number): void {
   const cur = sessions.value.find((s) => s.id === id)
   if (!cur) return
-  enqueue({ op: 'upsert', data: { ...cur, evaluation, updatedAt: Math.max(Date.now(), cur.updatedAt + 1) } })
+  enqueue({ op: 'upsert', data: { ...cur, evaluation, updatedAt: Math.max(serverNow(), cur.updatedAt + 1) } })
 }
 
 // ---------------------------------------------------------------- 计时器

@@ -24,8 +24,11 @@ const tab = ref<Tab>('home')
 
 const syncChip = computed(() => {
   if (syncState.value === 'syncing') return { cls: 'busy', text: '同步中' }
-  if (syncState.value === 'offline' || syncState.value === 'error') {
+  if (syncState.value === 'offline') {
     return { cls: 'warn', text: pendingCount.value > 0 ? '离线·已存本机' : '离线' }
+  }
+  if (syncState.value === 'error') {
+    return { cls: 'warn', text: '同步重试中' }
   }
   if (pendingCount.value > 0) return { cls: 'busy', text: '待同步' }
   return { cls: 'ok', text: '已同步' }

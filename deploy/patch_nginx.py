@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""往 nginx 分发表里登记 lulu 服务（幂等；先备份再改；不负责 reload）"""
+"""往 nginx 分发表里登记 lulu 服务（幂等；先备份再改；reload 由 deploy/bootstrap.sh 执行）"""
 import shutil
 import time
 
