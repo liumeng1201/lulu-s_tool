@@ -13,9 +13,9 @@ export default defineConfig({
       includeAssets: ['favicon.svg', 'icons/apple-touch-icon.png'],
       manifest: {
         id: '/',
-        name: 'LuLu 番茄钟',
-        short_name: 'LuLu番茄钟',
-        description: '给小朋友写作业用的专注计时器：快速计时、自定义计时、鼓励与自评、跨设备同步',
+        name: 'Lulu工具屋',
+        short_name: 'Lulu工具屋',
+        description: '给小朋友的学习工具集合：番茄钟专注计时与历史记录，持续加入古诗词背诵等学习工具',
         lang: 'zh-CN',
         categories: ['education', 'productivity'],
         theme_color: '#FF6F61',

@@ -255,6 +255,16 @@ async function clickText(sessionId, text, idx = 0) {
   await sleep(380)
 }
 
+async function goHistory(sid) {
+  await evalIn(sid, `document.querySelector('.h-head')?.scrollIntoView({ block: 'start' })`).catch(() => undefined)
+  await sleep(200)
+}
+
+async function goHome(sid) {
+  await evalIn(sid, `const el = document.querySelector('.pomo-scroll'); if (el) el.scrollTop = 0`).catch(() => undefined)
+  await sleep(200)
+}
+
 async function textOf(sessionId) {
   // 用 textContent 而非 innerText，避免无头浏览器截图后布局重排瞬间 innerText 漏掉不可见布局子节点导致偶发误报
   return evalIn(sessionId, "(document.body && document.body.textContent) || ''")
@@ -336,6 +346,12 @@ try {
     }, 10000)
   } catch { /* checked below */ }
   check('home: 快速开始 & 自定义计时 rendered', txt.includes('快速开始') && txt.includes('自定义计时') && txt.includes('开始专注'))
+  const brandInfo = await evalIn(s, `({ title: document.title, brand: document.querySelector('.brand-name')?.innerText || '', hasNav: !!document.querySelector('.nav') })`)
+  check('rebrand: title & header brand are Lulu工具屋', brandInfo.title === 'Lulu工具屋' && brandInfo.brand === 'Lulu工具屋', JSON.stringify(brandInfo))
+  const presets = await evalIn(s, `[...document.querySelectorAll('.preset .p-num')].map(x => x.innerText.trim())`)
+  check('quick presets: values are 5/10/15/20/25/30', JSON.stringify(presets) === JSON.stringify(['5', '10', '15', '20', '25', '30']), JSON.stringify(presets))
+  const mergedOk = await evalIn(s, `!!document.querySelector('.presets') && !!document.querySelector('.h-stats') && !!document.querySelector('.seg') && (document.querySelector('.pomo-tool-head')?.innerText || '').includes('番茄钟')`)
+  check('merged page: timer controls and history on one 番茄钟 page (no tab switch needed)', mergedOk && !brandInfo.hasNav)
   try {
     await waitFor(async () => (await textOf(s)).includes('已同步'), 10000)
     txt = await textOf(s)
@@ -461,7 +477,7 @@ try {
 
   // ================= 回到设备 A =================
   await reload(s)
-  await clickText(s, '历史')
+  await goHistory(s)
   await sleep(700)
   txt = await textOf(s)
   check('history: shows records grouped', txt.includes('我的计时记录') && txt.includes('今天') && txt.includes('已完成') && txt.includes('提前结束'))
@@ -487,7 +503,7 @@ try {
   await send('Network.enable', {}, s)
   await send('Network.emulateNetworkConditions', { offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0 }, s)
   await sleep(300)
-  await clickText(s, '计时')
+  await goHome(s)
   await sleep(400)
   await setRange(s, 2)
   await clickText(s, '开始专注')
@@ -501,7 +517,7 @@ try {
   check('offline: chip shows local-saved state', txt.includes('离线'), txt.slice(0, 160))
   const outboxLen = await evalIn(s, `JSON.parse(localStorage.getItem('lulu.outbox.v1')||'[]').length`)
   check('offline: op queued in outbox', outboxLen === 1, String(outboxLen))
-  await clickText(s, '历史')
+  await goHistory(s)
   await sleep(600)
   await shot(s, '11-history-offline')
   txt = await textOf(s)
@@ -523,7 +539,7 @@ try {
   const b = await newPage(BASE + '/', { browserContextId })
   const sb = b.sessionId
   await sleep(900)
-  await clickText(sb, '历史')
+  await goHistory(sb)
   await sleep(700)
   const itemsB = await evalIn(sb, `document.querySelectorAll('.item').length`)
   check('device B: history shows baseline + 3 sessions', itemsB === baseCount + 3, `${itemsB} expected ${baseCount + 3}`)
@@ -531,7 +547,7 @@ try {
 
   // ================= P1 回归补充 =================
   // 1) 自定义步进器边界：最小 1、最大 90（连点不越界）
-  await clickText(s, '计时')
+  await goHome(s)
   await evalIn(s, `(() => { const b=document.querySelector('button[aria-label="减少一分钟"]'); for(let i=0;i<8;i++) b.click(); })()`)
   await sleep(250)
   const minVal = await evalIn(s, `document.querySelector('.step-val .num').innerText`)
@@ -653,7 +669,7 @@ try {
   await closePage(slp)
 
   // 6) P2 #28/#29：历史页补评入口 + ConfirmDialog 焦点/Esc + EvalPicker 方向键
-  await clickText(s, '历史')
+  await goHistory(s)
   await sleep(600)
   const hasUnrated = await evalIn(s, `!!document.querySelector('.i-eval-add')`)
   check('history: unrated record shows 补评 entry', hasUnrated)
@@ -701,7 +717,7 @@ try {
   }
 
   // 7) 第二轮 R1/R2 回归：跨标签贫乏缓存不丢本地历史；单条坏元素不连坐丢弃好记录
-  await clickText(s, '历史')
+  await goHistory(s)
   await sleep(600)
   const nBefore = await evalIn(s, `document.querySelectorAll('.item').length`)
   // R1：模拟另一标签页写入仅含 1 条的 sessions 缓存（storage 事件），本页应合并保留全部而非整表替换
@@ -715,7 +731,7 @@ try {
   await send('Network.emulateNetworkConditions', { offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0 }, s)
   await evalIn(s, `(() => { const k='lulu.sessions.v1'; const all=JSON.parse(localStorage.getItem(k)||'[]'); localStorage.setItem(k, JSON.stringify([all[0], { id:'bad-element', nope:1 }])); })()`)
   await reload(s)
-  await clickText(s, '历史')
+  await goHistory(s)
   await sleep(700)
   const offlineGood = await evalIn(s, `document.querySelectorAll('.item').length`)
   check('resilience R2: corrupt element filtered but good local record survives offline reload', offlineGood === 1, String(offlineGood))

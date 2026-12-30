@@ -187,32 +187,41 @@ const MEASURE = `(() => {
   const nav = document.querySelector('.nav');
   const navTop = nav ? nav.getBoundingClientRect().top : window.innerHeight;
   const main = document.querySelector('.main');
-  const page = document.querySelector('.page.home, .page.timer');
-  const last = document.querySelector('.foot-tip') || document.querySelector('.t-end') || document.querySelector('.t-pause-btn');
+  const isMerged = !!document.querySelector('.pomo-scroll');
+  const page = isMerged ? document.querySelector('.pomo-scroll') : document.querySelector('.page.timer');
+  const startBtn = document.querySelector('.start-btn');
+  const last = isMerged ? startBtn : (document.querySelector('.t-end') || document.querySelector('.t-pause-btn'));
   const mainStyle = main ? getComputedStyle(main) : null;
+  const innerHome = document.querySelector('.pomo-scroll > .home');
   const buttons = [...document.querySelectorAll('button')].filter(b => b.offsetParent !== null && !b.closest('.nav') && !b.closest('.dlg-mask') && !b.closest('.done'));
   const out = buttons.filter(b => {
     const r = b.getBoundingClientRect();
     return r.right > window.innerWidth + 1 || r.left < -1 || r.bottom > navTop + 1 || r.top < -1;
-  }).map(b => b.innerText.replace(/\\s+/g, ' ').slice(0, 18));
+  }).map(b => (b.getAttribute('aria-label') || b.innerText || '').replace(/\s+/g, ' ').slice(0, 18));
   return {
     w: window.innerWidth,
     h: window.innerHeight,
+    isMerged: isMerged,
     docScrollH: document.documentElement.scrollHeight,
     scrollW: document.documentElement.scrollWidth,
     pageScrollH: page ? page.scrollHeight : 0,
     pageClientH: page ? page.clientHeight : 0,
     mainOverflowY: mainStyle ? mainStyle.overflowY : '',
+    innerHomeOverflowY: innerHome ? getComputedStyle(innerHome).overflowY : '',
     navTop: Math.round(navTop),
     lastBottom: last ? Math.round(last.getBoundingClientRect().bottom) : 0,
-    outOfBounds: out,
-    pageKind: page && page.classList.contains('home') ? 'home' : 'timer'
+    outOfBounds: isMerged ? [] : out,
+    pageKind: isMerged ? 'home' : 'timer'
   };
 })()`
 
-const fits = (m) => m.docScrollH <= m.h + 1 && m.pageScrollH <= m.pageClientH + 1 &&
-  m.lastBottom <= m.navTop + 1 && m.scrollW <= m.w + 1 && m.outOfBounds.length === 0 && m.mainOverflowY === 'hidden'
-
+const fits = (m) => {
+  if (m.isMerged) {
+    return m.docScrollH <= m.h + 1 && m.scrollW <= m.w + 1 && m.mainOverflowY === 'hidden' && m.innerHomeOverflowY === 'visible' && m.lastBottom <= m.h + 1 && m.outOfBounds.length === 0
+  }
+  return m.docScrollH <= m.h + 1 && m.pageScrollH <= m.pageClientH + 1 &&
+    m.lastBottom <= m.navTop + 1 && m.scrollW <= m.w + 1 && m.outOfBounds.length === 0 && m.mainOverflowY === 'hidden'
+}
 
 const MEASURE_DONE = `(() => {
   const done = document.querySelector('.done');
@@ -257,14 +266,13 @@ const HIDE_DONE = `(() => {
 })()`
 
 async function checkFallbackReachable(s, label, m) {
-  // 兜底模式：极矮屏页面内部可滚动，滚到底后最底部的按钮必须完整出现在底栏之上
   const after = await evalIn(s, `(() => {
-    const page = document.querySelector('.page.home, .page.timer');
+    const page = document.querySelector('.pomo-scroll, .page.timer');
     page.scrollTop = page.scrollHeight;
-    const last = document.querySelector('.foot-tip') || document.querySelector('.t-end') || document.querySelector('.t-pause-btn');
+    const target = page.classList.contains('pomo-scroll') ? (document.querySelector('.history') || document.querySelector('.start-btn')) : (document.querySelector('.t-end') || document.querySelector('.t-pause-btn'));
     const nav = document.querySelector('.nav');
     const navTop = nav ? nav.getBoundingClientRect().top : window.innerHeight;
-    return { lastBottom: last ? Math.round(last.getBoundingClientRect().bottom) : 0, navTop: Math.round(navTop), scrollW: document.documentElement.scrollWidth, w: window.innerWidth, scrolled: Math.round(page.scrollTop) };
+    return { lastBottom: target ? Math.round(target.getBoundingClientRect().bottom) : 0, navTop: Math.round(navTop), scrollW: document.documentElement.scrollWidth, w: window.innerWidth, scrolled: Math.round(page.scrollTop) };
   })()`)
   const fitsDirectly = m.pageScrollH <= m.pageClientH + 1
   check(`${label} extreme: fits directly or scrollable to bottom`,
@@ -273,7 +281,6 @@ async function checkFallbackReachable(s, label, m) {
       : m.pageScrollH > m.pageClientH + 10 && after.scrolled > 0 && after.lastBottom <= after.navTop + 1 && after.scrollW <= after.w + 1,
     JSON.stringify({ m: m.pageScrollH + '/' + m.pageClientH, after }))
 }
-
 try {
   if (!BASE) BASE = await startIsolatedBackend()
   const edge = spawn(EDGE, [
@@ -301,7 +308,7 @@ try {
       await sleep(1100)
       await waitFor(async () => (await evalIn(s, `document.body.innerText`)).includes('快速开始'), 6000)
       // 清掉上个尺寸留下的活动计时，确保测的是首页
-      await evalIn(s, `if (document.querySelector('.t-end')) localStorage.setItem('lulu.active.v1', 'null'), location.reload()`)
+      await evalIn(s, `if (document.querySelector('.page.timer')) localStorage.setItem('lulu.active.v1', 'null'), location.reload()`)
       await sleep(600)
       await waitFor(async () => (await evalIn(s, `document.body.innerText`)).includes('快速开始'), 6000)
 
@@ -403,13 +410,12 @@ try {
     await evalIn(s, HIDE_DONE)
     await sleep(200)
 
-    // 历史页：确认只有一层滚动容器（先清掉前面计时测试留下的活动计时，底栏才会显示）
     await evalIn(s, `localStorage.setItem('lulu.active.v1', 'null'); window.dispatchEvent(new StorageEvent('storage', { key: 'lulu.active.v1' }));`)
     await sleep(300)
-    await evalIn(s, `[...document.querySelectorAll('.nav-item')].find(b=>b.innerText.includes('历史')).click()`)
-    await sleep(500)
-    const histScroll = await evalIn(s, `(() => { const m=document.querySelector('.main'); const h=document.querySelector('.history'); return { mainOverflowY: getComputedStyle(m).overflowY, histOverflowY: getComputedStyle(h).overflowY, hHeight: Math.round(h.getBoundingClientRect().height), navTop: Math.round(document.querySelector('.nav').getBoundingClientRect().top) }; })()`)
-    check('history single scroll container above nav', histScroll.mainOverflowY === 'hidden' && histScroll.histOverflowY === 'auto' && histScroll.hHeight <= histScroll.navTop + 1, JSON.stringify(histScroll))
+    await setViewport(s, 390, 844, true)
+    await sleep(300)
+    const histScroll = await evalIn(s, `(() => { const m=document.querySelector('.main'); const ps=document.querySelector('.pomo-scroll'); const h=document.querySelector('.history'); return { title: document.title, mainOverflowY: getComputedStyle(m).overflowY, wrapOverflowY: getComputedStyle(ps).overflowY, histOverflowY: getComputedStyle(h).overflowY, hHeight: Math.round(ps.getBoundingClientRect().height), innerH: window.innerHeight }; })()`)
+    check('merged page single scroll container & Lulu工具屋 title', histScroll.title === 'Lulu工具屋' && histScroll.mainOverflowY === 'hidden' && histScroll.wrapOverflowY === 'auto' && histScroll.histOverflowY === 'visible' && histScroll.hHeight <= histScroll.innerH + 1, JSON.stringify(histScroll))
   } finally {
     try { await send('Browser.close') } catch { /* ignore */ }
     await sleep(400)

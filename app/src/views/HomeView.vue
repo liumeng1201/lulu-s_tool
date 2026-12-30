@@ -5,12 +5,12 @@ import { customMin, nowTick, startTimer, todayStats } from '../lib/store'
 import { fmtDuration } from '../lib/format'
 
 const PRESETS = [
-  { min: 10, tone: 'sun' },
-  { min: 15, tone: 'leaf' },
-  { min: 20, tone: 'sky' },
+  { min: 5, tone: 'sun' },
+  { min: 10, tone: 'leaf' },
+  { min: 15, tone: 'sky' },
+  { min: 20, tone: 'grape' },
   { min: 25, tone: 'tomato' },
-  { min: 30, tone: 'grape' },
-  { min: 45, tone: 'sun' }
+  { min: 30, tone: 'sun' }
 ] as const
 
 const greeting = computed(() => {

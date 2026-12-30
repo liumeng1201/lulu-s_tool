@@ -1,28 +1,19 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import HomeView from './views/HomeView.vue'
 import TimerPanel from './views/TimerPanel.vue'
-import HistoryView from './views/HistoryView.vue'
+import PomodoroView from './views/PomodoroView.vue'
 import DoneView from './views/DoneView.vue'
 import BottomNav from './components/BottomNav.vue'
-import {
-  active,
-  initStore,
-  pendingCount,
-  pendingDone,
-  remainingMsOf,
-  soundOn,
-  storageError,
-  syncState,
-  toggleSound
-} from './lib/store'
-import { fmtClock } from './lib/format'
+import { TOOLS } from './lib/tools'
+import { active, initStore, pendingCount, pendingDone, soundOn, storageError, syncState, toggleSound } from './lib/store'
 import { applySwUpdate, swUpdateReady, swUpdating } from './lib/swUpdate'
 
 initStore()
 
-type Tab = 'home' | 'history'
-const tab = ref<Tab>('home')
+/** 当前学习工具（未来扩展「古诗词背诵」时切换 currentTool 并挂载对应视图） */
+const currentTool = ref('pomodoro')
+/** 只有 1 个工具时不显示底部工具切换栏；新增第 2 个工具后自动出现（计时中始终隐藏） */
+const showBottomNav = computed(() => TOOLS.length > 1 && !active.value)
 
 const syncChip = computed(() => {
   if (syncState.value === 'syncing') return { cls: 'busy', text: '同步中' }
@@ -35,17 +26,15 @@ const syncChip = computed(() => {
   if (pendingCount.value > 0) return { cls: 'busy', text: '待同步' }
   return { cls: 'ok', text: '已同步' }
 })
-
-const pillRemain = computed(() => (active.value ? fmtClock(Math.ceil(remainingMsOf(active.value) / 1000)) : ''))
 </script>
 
 <template>
-  <div class="app" :class="{ 'timer-focus': !!active }">
+  <div class="app" :class="{ 'timer-focus': !!active, 'has-bottom-nav': showBottomNav }">
     <header class="topbar" :class="{ minimal: !!active }">
       <div class="topbar-in">
         <div class="brand">
-          <span class="brand-logo" aria-hidden="true">🍅</span>
-          <span class="brand-name">LuLu 番茄钟</span>
+          <span class="brand-logo" aria-hidden="true">🧰</span>
+          <span class="brand-name">Lulu工具屋</span>
         </div>
         <div class="top-actions">
           <span v-if="!active" class="sync" :class="syncChip.cls" :title="'数据同步状态：' + syncChip.text">
@@ -76,20 +65,9 @@ const pillRemain = computed(() => (active.value ? fmtClock(Math.ceil(remainingMs
     </p>
 
     <main class="main">
-      <template v-if="tab === 'home'">
-        <TimerPanel v-if="active" />
-        <HomeView v-else />
-      </template>
-      <HistoryView v-else @go-home="tab = 'home'" />
+      <TimerPanel v-if="active" />
+      <PomodoroView v-else-if="currentTool === 'pomodoro'" />
     </main>
-
-    <Transition name="pop">
-      <button v-if="active && tab === 'history'" type="button" class="pill" @click="tab = 'home'">
-        <i class="pill-dot" :class="{ paused: active.paused }" aria-hidden="true"></i>
-        <span class="pill-time num">{{ pillRemain }}</span>
-        <span class="pill-txt">{{ active.paused ? '已暂停 · 回到计时' : '回到计时' }}</span>
-      </button>
-    </Transition>
 
     <button
       v-if="swUpdateReady"
@@ -99,7 +77,7 @@ const pillRemain = computed(() => (active.value ? fmtClock(Math.ceil(remainingMs
       @click="applySwUpdate"
     >{{ swUpdating ? '正在更新…' : '✨ 有新版本啦，点这里更新' }}</button>
 
-    <BottomNav v-if="!active" :current="tab" @navigate="tab = $event" />
+    <BottomNav v-if="showBottomNav" :items="TOOLS" :current="currentTool" @navigate="currentTool = $event" />
 
     <Transition name="fade">
       <DoneView v-if="pendingDone" />
@@ -113,6 +91,7 @@ const pillRemain = computed(() => (active.value ? fmtClock(Math.ceil(remainingMs
   height: 100dvh;
   min-height: 0;
   overflow: hidden;
+  --nav-space: 0px;
   display: flex;
   flex-direction: column;
   background:
@@ -124,6 +103,10 @@ const pillRemain = computed(() => (active.value ? fmtClock(Math.ceil(remainingMs
 /* 计时专注态：收起底栏与多余顶栏元素，全部可视高度留给计时页 */
 .app.timer-focus {
   --nav-space: 0px;
+}
+
+.app.has-bottom-nav {
+  --nav-space: calc(80px + env(safe-area-inset-bottom, 0px));
 }
 
 .app.timer-focus .brand-name {

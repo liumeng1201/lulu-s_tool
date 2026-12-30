@@ -1,12 +1,12 @@
-# LuLu 番茄钟（tools-for-lulu）
+# Lulu工具屋（tools-for-lulu）
 
-给女儿写作业用的番茄钟，以 PWA 网页形式提供接近原生 App 的体验，部署在 Altare 沙箱 `sg-sgp02` 上，公网地址 `https://lulu.altare.bhawk.de5.net`。
+给女儿用的学习工具集合网页 App（原「LuLu 番茄钟」升级为「Lulu工具屋」），以 PWA 网页形式提供接近原生 App 的体验，部署在 Altare 沙箱 `sg-sgp02` 上，公网地址 `https://lulu.altare.bhawk.de5.net`。目前首个工具为「番茄钟」，后续计划加入「古诗词背诵」等学习工具（工具注册表见 `app/src/lib/tools.ts`）。
 
-> 版本约定：**前端 v1.2.1**（`app/package.json`）、**后端 v0.3.1**（`server/server.py` 的 `VERSION`，`/api/health` 返回后端版本号）。配套变更与历史见 [`CHANGELOG.md`](CHANGELOG.md)，第一轮 42 项审查问题及逐项修复状态见 [`docs/代码审查报告.md`](docs/代码审查报告.md)，第二轮残留问题与修复见 [`docs/代码审查报告-第二轮.md`](docs/代码审查报告-第二轮.md)。
+> 版本约定：**前端 v1.3.0**（`app/package.json`）、**后端 v0.3.1**（`server/server.py` 的 `VERSION`，`/api/health` 返回后端版本号）。配套变更与历史见 [`CHANGELOG.md`](CHANGELOG.md)，第一轮 42 项审查问题及逐项修复状态见 [`docs/代码审查报告.md`](docs/代码审查报告.md)，第二轮残留问题与修复见 [`docs/代码审查报告-第二轮.md`](docs/代码审查报告-第二轮.md)。
 
 ## 功能
 
-- **快速计时**：10 / 15 / 20 / 25 / 30 / 45 分钟一键开始
+- **快速计时**：5 / 10 / 15 / 20 / 25 / 30 分钟一键开始
 - **自定义计时**：步进按钮（限制在 1~90 分钟）+ 滑块，记住上次选择
 - **计时中（清爽专注版）**：默认细圆环 + 大数字简洁视图（去动画/去重复提示/计时中收起底栏与多余顶栏信息，常亮状态平时只一颗小太阳、异常才提示可点击重试）；右上角「极简」一键切到超大数字 + 细进度线的极简专注模式（运行时仅留「暂停」，暂停后才出现继续/提前结束，记住选择）；屏幕常亮 Wake Lock 异常释放自动重申请，到点响铃 + 震动；关屏/锁屏/休眠唤醒后按绝对截止时间到点结算
 - **提前结束**：二次确认（"继续加油" / "确定结束"），弹窗支持 Esc 取消与焦点循环；记录标记为"提前结束"
@@ -29,7 +29,7 @@ server/server.py                 后端 v0.3.1（Python 3.12 标准库 + sqlite3
 server/run.sh                    进程看护循环（异常退出自动拉起，正常停止不重启）
 server/start.sh / stop.sh        启停脚本（pidfile + /proc cmdline 校验、等待健康检查、SIGTERM 优雅停机）
 app/                             前端源码（Vue 3 + Vite 5 + TypeScript + vite-plugin-pwa，ESLint 9 + Prettier）
-  src/views/                     HomeView（首页）TimerPanel（计时中）DoneView（结束页）HistoryView（历史/补评）
+  src/views/                     PomodoroView（番茄钟合并页：计时+历史）HomeView TimerPanel DoneView HistoryView
   src/components/                Mascot TimerRing EvalPicker（键盘方向键）ConfirmDialog（焦点/Esc）BottomNav
   src/lib/                       store.ts（状态/计时/同步/多标签合并）swUpdate.ts encourage sound eval format id
   eslint.config.js / .prettierrc.json

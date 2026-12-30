@@ -1,7 +1,7 @@
 # 更新日志（CHANGELOG）
 
 本项目采用双组件版本号：
-- **前端版本**（`app/package.json`）：当前 **v1.2.1**
+- **前端版本**（`app/package.json`）：当前 **v1.3.0**
 - **后端版本**（`server/server.py` 的 `VERSION`，`/api/health` 返回）：当前 **v0.3.1**
 
 两者独立演进，部署时保持兼容（同一提交的前后端配套发布）。
@@ -35,6 +35,15 @@
 
 ### 验证
 - `test_api.py` 58/58、`test_format.mjs` 6/6、`e2e.mjs` 42/42、`responsive.mjs` 26/26、ESLint/Prettier/构建/shell 语法全通过。
+
+## 2026-12-30 — 前端 v1.3.0 / 后端 v0.3.1（升级为 Lulu工具屋：计时历史合并页与新预设）
+
+用户希望把工具做成学习工具集合（后续加古诗词背诵），本次调整：
+- **快速开始数值**：由 10/15/20/25/30/45 改为 **5 / 10 / 15 / 20 / 25 / 30 分钟**（保持 3×2 网格）。
+- **计时与历史合并为单页「番茄钟」**：新增 `PomodoroView.vue`，上方放计时区（HomeView），分隔线下方直接是历史记录（HistoryView 统计/筛选/补评/删除原样保留），外层 `.pomo-scroll` 作为唯一滚动容器（`.main` 仍 `overflow: hidden`），无需切标签。正在倒计时时仍显示专注计时视图（TimerPanel），结束回到合并页。
+- **改名 Lulu工具屋**：`index.html` 标题与 `apple-mobile-web-app-title`、PWA manifest `name`/`short_name`/`description`、顶栏品牌（🧰 Lulu工具屋）全部更新（icon 图标暂保留番茄形象）。
+- **工具级导航预留扩展**：新增 `lib/tools.ts` 注册表 `TOOLS`（当前仅 `pomodoro` 一项），`BottomNav.vue` 改为通用工具切换组件；`TOOLS.length === 1` 时不渲染底栏（`--nav-space` 归零把空间给内容），以后在 `TOOLS` 加入「古诗词背诵」并挂载视图即自动出现底部多工具切换栏。
+- 测试：E2E 新增品牌名/标题、预设数值精确匹配、合并页同屏断言并去掉切标签步骤（53/53）；响应式改为验证合并页单滚动容器、计时按钮首屏可达、无嵌套滚动（52/52）。
 
 ## 2026-12-30 — 前端 v1.2.1 / 后端 v0.3.1（修复“点更新没反应”）
 
