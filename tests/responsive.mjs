@@ -188,7 +188,7 @@ const MEASURE = `(() => {
   const navTop = nav ? nav.getBoundingClientRect().top : window.innerHeight;
   const main = document.querySelector('.main');
   const page = document.querySelector('.page.home, .page.timer');
-  const last = document.querySelector('.foot-tip') || document.querySelector('.t-end');
+  const last = document.querySelector('.foot-tip') || document.querySelector('.t-end') || document.querySelector('.t-pause-btn');
   const mainStyle = main ? getComputedStyle(main) : null;
   const buttons = [...document.querySelectorAll('button')].filter(b => b.offsetParent !== null && !b.closest('.nav') && !b.closest('.dlg-mask') && !b.closest('.done'));
   const out = buttons.filter(b => {
@@ -261,13 +261,16 @@ async function checkFallbackReachable(s, label, m) {
   const after = await evalIn(s, `(() => {
     const page = document.querySelector('.page.home, .page.timer');
     page.scrollTop = page.scrollHeight;
-    const last = document.querySelector('.foot-tip') || document.querySelector('.t-end');
+    const last = document.querySelector('.foot-tip') || document.querySelector('.t-end') || document.querySelector('.t-pause-btn');
     const nav = document.querySelector('.nav');
     const navTop = nav ? nav.getBoundingClientRect().top : window.innerHeight;
-    return { lastBottom: Math.round(last.getBoundingClientRect().bottom), navTop: Math.round(navTop), scrollW: document.documentElement.scrollWidth, w: window.innerWidth };
+    return { lastBottom: last ? Math.round(last.getBoundingClientRect().bottom) : 0, navTop: Math.round(navTop), scrollW: document.documentElement.scrollWidth, w: window.innerWidth, scrolled: Math.round(page.scrollTop) };
   })()`)
-  check(`${label} fallback scrollable & bottom reachable above nav`,
-    m.pageScrollH > m.pageClientH + 10 && after.lastBottom <= after.navTop + 1 && after.scrollW <= after.w + 1 && m.mainOverflowY === 'hidden',
+  const fitsDirectly = m.pageScrollH <= m.pageClientH + 1
+  check(`${label} extreme: fits directly or scrollable to bottom`,
+    fitsDirectly
+      ? after.lastBottom <= after.navTop + 1 && after.scrollW <= after.w + 1
+      : m.pageScrollH > m.pageClientH + 10 && after.scrolled > 0 && after.lastBottom <= after.navTop + 1 && after.scrollW <= after.w + 1,
     JSON.stringify({ m: m.pageScrollH + '/' + m.pageClientH, after }))
 }
 
@@ -322,6 +325,16 @@ try {
       if (sz.mustFit) check(`${sz.name} done fits one screen`, fitsDone(done), JSON.stringify(done))
       else await checkDoneFallback(s, `${sz.name}`, done)
       await evalIn(s, HIDE_DONE)
+      await sleep(200)
+
+      // 极简专注 B 视图：切到 B 再测一遍，确认一屏不溢出（底栏在计时态隐藏，按钮都在可视区内）
+      await evalIn(s, `document.querySelector('.mode-btn').click()`)
+      await sleep(350)
+      const timerZen = await evalIn(s, MEASURE)
+      await shot(s, `${sz.name}-timer-zen`)
+      if (sz.mustFit) check(`${sz.name} timer-zen fits one screen`, fits(timerZen), JSON.stringify(timerZen))
+      else await checkFallbackReachable(s, `${sz.name} timer-zen`, timerZen)
+      await evalIn(s, `document.querySelector('.mode-btn').click()`)
       await sleep(200)
 
       await evalIn(s, `localStorage.setItem('lulu.active.v1', 'null')`)
@@ -390,7 +403,9 @@ try {
     await evalIn(s, HIDE_DONE)
     await sleep(200)
 
-    // 历史页：确认只有一层滚动容器
+    // 历史页：确认只有一层滚动容器（先清掉前面计时测试留下的活动计时，底栏才会显示）
+    await evalIn(s, `localStorage.setItem('lulu.active.v1', 'null'); window.dispatchEvent(new StorageEvent('storage', { key: 'lulu.active.v1' }));`)
+    await sleep(300)
     await evalIn(s, `[...document.querySelectorAll('.nav-item')].find(b=>b.innerText.includes('历史')).click()`)
     await sleep(500)
     const histScroll = await evalIn(s, `(() => { const m=document.querySelector('.main'); const h=document.querySelector('.history'); return { mainOverflowY: getComputedStyle(m).overflowY, histOverflowY: getComputedStyle(h).overflowY, hHeight: Math.round(h.getBoundingClientRect().height), navTop: Math.round(document.querySelector('.nav').getBoundingClientRect().top) }; })()`)

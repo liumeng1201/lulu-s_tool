@@ -346,19 +346,33 @@ try {
   txt = await textOf(s)
   await waitFor(async () => { txt = await textOf(s); return txt.includes('专注中') && /24:5\d/.test(txt) }, 8000)
   check('timer: countdown running (24:5x)', txt.includes('专注中') && /24:5\d/.test(txt), txt.slice(0, 160))
-  const wakeRunning = await evalIn(s, `document.querySelector('.wake-chip')?.innerText || ''`)
-  check('wake lock chip: shows keep-awake status while running', /屏幕常亮|常亮/.test(wakeRunning), wakeRunning)
+  const wakeRunning = await evalIn(s, `document.querySelector('.wake-status') ? (!!document.querySelector('.wake-sun') || (document.querySelector('.wake-status').innerText||'').includes('常亮')) : false`)
+  check('wake lock status: subtle sun icon or hint shown while running', wakeRunning === true, String(wakeRunning))
+
+  // ---- 计时页清爽化：A 默认隐藏底栏/去重复文案，A/B 可切换并记忆 ----
+  const aClean = await evalIn(s, `({ navHidden: !document.querySelector('.nav'), noTip: !document.body.textContent.includes('保持屏幕亮着'), noMascotAnim: !document.querySelector('.mascot-float'), hasRing: !!document.querySelector('.ring-wrap') })`)
+  check('clean timer A: bottom nav hidden & redundant tip/mascot animation removed', aClean.navHidden && aClean.noTip && aClean.noMascotAnim && aClean.hasRing, JSON.stringify(aClean))
+  await evalIn(s, `document.querySelector('.mode-btn').click()`)
+  await sleep(250)
+  const bState = await evalIn(s, `({ zen: !!document.querySelector('.zen-center') && !!document.querySelector('.zen-bar'), ringGone: !document.querySelector('.ring-wrap'), noEarlyWhileRunning: !document.querySelector('.t-end'), label: document.querySelector('.mode-btn').innerText, saved: localStorage.getItem('lulu.zenMode.v1') })`)
+  check('zen B toggle: ring swapped for time+bar, early-end hidden while running & persisted', bState.zen && bState.ringGone && bState.noEarlyWhileRunning && bState.label === '圆环' && bState.saved === 'true', JSON.stringify(bState))
+  await shot(s, '02b-timer-zen')
+  await evalIn(s, `document.querySelector('.mode-btn').click()`)
+  await sleep(250)
+  const backA = await evalIn(s, `({ ring: !!document.querySelector('.ring-wrap'), saved: localStorage.getItem('lulu.zenMode.v1') })`)
+  check('zen B toggle: switching back restores A ring and saves false', backA.ring && backA.saved === 'false', JSON.stringify(backA))
   await shot(s, '02-timer-running')
 
   // ---- 暂停：时钟冻结 ----
-  await clickText(s, '暂停一下')
+  await evalIn(s, `document.querySelector('.t-pause-btn').click()`)
+  await sleep(250)
   const t1 = await evalIn(s, `document.querySelector('.t-clock').innerText`)
   await sleep(1100)
   const t2 = await evalIn(s, `document.querySelector('.t-clock').innerText`)
   txt = await textOf(s)
   check('timer: pause freezes clock', t1 === t2 && txt.includes('已暂停'), `${t1} vs ${t2}`)
-  const wakePaused = await evalIn(s, `document.querySelector('.wake-chip')?.innerText || ''`)
-  check('wake lock chip: shows not keeping awake while paused', wakePaused.includes('暂停时不常亮'), wakePaused)
+  const wakePaused = await evalIn(s, `document.querySelector('.wake-status')?.innerText || ''`)
+  check('wake lock status: shows keep-awake paused while paused', wakePaused.includes('常亮已暂停'), wakePaused)
   await shot(s, '03-timer-paused')
 
   // ---- 提前结束 -> 二次确认 -> 取消 ----

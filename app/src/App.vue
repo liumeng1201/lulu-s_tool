@@ -40,15 +40,15 @@ const pillRemain = computed(() => (active.value ? fmtClock(Math.ceil(remainingMs
 </script>
 
 <template>
-  <div class="app">
-    <header class="topbar">
+  <div class="app" :class="{ 'timer-focus': !!active }">
+    <header class="topbar" :class="{ minimal: !!active }">
       <div class="topbar-in">
         <div class="brand">
           <span class="brand-logo" aria-hidden="true">🍅</span>
           <span class="brand-name">LuLu 番茄钟</span>
         </div>
         <div class="top-actions">
-          <span class="sync" :class="syncChip.cls" :title="'数据同步状态：' + syncChip.text">
+          <span v-if="!active" class="sync" :class="syncChip.cls" :title="'数据同步状态：' + syncChip.text">
             <i class="sync-dot" aria-hidden="true"></i>{{ syncChip.text }}
           </span>
           <button
@@ -93,7 +93,7 @@ const pillRemain = computed(() => (active.value ? fmtClock(Math.ceil(remainingMs
 
     <button v-if="swUpdateReady" type="button" class="sw-pill" @click="applySwUpdate">✨ 有新版本啦，点这里更新</button>
 
-    <BottomNav :current="tab" @navigate="tab = $event" />
+    <BottomNav v-if="!active" :current="tab" @navigate="tab = $event" />
 
     <Transition name="fade">
       <DoneView v-if="pendingDone" />
@@ -115,6 +115,15 @@ const pillRemain = computed(() => (active.value ? fmtClock(Math.ceil(remainingMs
     var(--bg);
 }
 
+/* 计时专注态：收起底栏与多余顶栏元素，全部可视高度留给计时页 */
+.app.timer-focus {
+  --nav-space: 0px;
+}
+
+.app.timer-focus .brand-name {
+  display: none;
+}
+
 .topbar {
   position: sticky;
   top: 0;
@@ -124,6 +133,12 @@ const pillRemain = computed(() => (active.value ? fmtClock(Math.ceil(remainingMs
   background: rgba(255, 247, 239, 0.88);
   backdrop-filter: blur(10px);
   -webkit-backdrop-filter: blur(10px);
+}
+
+.topbar.minimal {
+  background: transparent;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 
 .topbar-in {

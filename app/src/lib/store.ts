@@ -12,6 +12,7 @@ const KEY = {
   done: 'lulu.done.v1',
   prefs: 'lulu.prefs.v1',
   custom: 'lulu.customMin.v1',
+  zen: 'lulu.zenMode.v1',
 }
 
 export const storageError = ref(false)
@@ -145,6 +146,8 @@ export const nowTick = ref(Date.now())
 export const dayTick = ref(startOfDay(Date.now()))
 /** 自定义计时的分钟数（记住上次的选择） */
 export const customMin = ref<number>(clampMin(readLS(KEY.custom, 25)))
+/** 计时页视图：false = 默认细圆环简洁视图(A)，true = 极简专注视图(B)，记住孩子选择并跨标签同步 */
+export const zenMode = ref<boolean>(readLS(KEY.zen, false, (v) => typeof v === 'boolean'))
 
 function clampMin(n: number): number {
   const v = Math.round(Number(n) || 25)
@@ -157,6 +160,7 @@ watch(active, (v) => writeLS(KEY.active, v), { deep: true })
 watch(pendingDone, (v) => writeLS(KEY.done, v), { deep: true })
 watch(soundOn, (v) => writeLS(KEY.prefs, { soundOn: v }))
 watch(customMin, (v) => writeLS(KEY.custom, clampMin(v)))
+watch(zenMode, (v) => writeLS(KEY.zen, v))
 
 // ---------------------------------------------------------------- 派生数据
 /** 视图用的会话列表 = 服务端缓存 + 尚未同步的本地操作（乐观更新） */
@@ -560,6 +564,10 @@ export function toggleSound(): void {
   }
 }
 
+export function toggleZenMode(): void {
+  zenMode.value = !zenMode.value
+}
+
 // ---------------------------------------------------------------- 启动与跨标签同步
 let started = false
 let lastTickSec = -1
@@ -637,6 +645,9 @@ function onStorage(e: StorageEvent): void {
   } else if (e.key === KEY.custom) {
     const v = clampMin(readLS(KEY.custom, 25))
     if (v !== customMin.value) customMin.value = v
+  } else if (e.key === KEY.zen) {
+    const v = readLS(KEY.zen, false, (x) => typeof x === 'boolean')
+    if (v !== zenMode.value) zenMode.value = v
   }
 }
 
