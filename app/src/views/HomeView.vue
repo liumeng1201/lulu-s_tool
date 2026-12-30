@@ -95,7 +95,7 @@ function startCustom(): void {
           <span class="num">{{ customMin }}</span>
           <small>分钟</small>
         </div>
-        <button type="button" class="step-btn plus" aria-label="增加一分钟" @click="bump(1)">+</button>
+        <button type="button" class="step-btn" aria-label="增加一分钟" @click="bump(1)">+</button>
       </div>
       <div class="slider-wrap">
         <input
@@ -348,16 +348,6 @@ function startCustom(): void {
 .step-btn:active {
   transform: translateY(4px);
   box-shadow: 0 0 0 2.5px var(--line) inset, 0 1px 0 #efe0d5;
-}
-
-.step-btn.plus {
-  color: #fff;
-  background: var(--tomato);
-  box-shadow: 0 5px 0 var(--tomato-dark);
-}
-
-.step-btn.plus:active {
-  box-shadow: 0 1px 0 var(--tomato-dark);
 }
 
 .step-val {
