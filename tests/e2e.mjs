@@ -8,7 +8,7 @@
 // 用法: node tests/e2e.mjs [baseUrl] [outDir]
 // 环境变量: BROWSER_PATH（浏览器可执行文件路径）、PYTHON（python 可执行文件）、E2E_ALLOW_PUBLIC=1
 import { spawn } from 'node:child_process'
-import { mkdirSync, writeFileSync, rmSync, mkdtempSync, existsSync } from 'node:fs'
+import { mkdirSync, writeFileSync, rmSync, mkdtempSync, existsSync, cpSync, appendFileSync } from 'node:fs'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import os from 'node:os'
@@ -75,6 +75,9 @@ let API_BASE = TARGET
 let backendProc = null
 
 async function startIsolatedBackend() {
+  // 复制一份独立静态目录，便于测试中途修改 sw.js 模拟“发现新版本”，不改动仓库构建产物
+  const webCopy = path.join(TMP_ROOT, 'web')
+  cpSync(path.join(REPO, 'web'), webCopy, { recursive: true })
   const bins = [process.env.PYTHON || 'python', process.platform === 'win32' ? 'python3' : 'python3']
   let spawned = null
   for (const bin of bins) {
@@ -83,7 +86,7 @@ async function startIsolatedBackend() {
         env: {
           ...process.env,
           LULU_PORT: String(PORT),
-          LULU_WEB: path.join(REPO, 'web'),
+          LULU_WEB: webCopy,
           LULU_DATA: path.join(TMP_ROOT, 'data'),
           LULU_BACKUP: path.join(TMP_ROOT, 'backup'),
           LULU_LOG_FILE: path.join(TMP_ROOT, 'lulu.log'),
@@ -733,6 +736,56 @@ try {
   check('background resume: focus event settles overdue timer immediately (P1-5)', focusTxt.includes('叮咚！完成啦'), focusTxt.slice(0, 120))
   await clickText(s2, '先不评价')
   await closePage(slp2)
+
+  // 9) 真实 Service Worker 更新回归：模拟服务端 sw.js 变化 → 出现浮钮 → 点击 → 按钮立即反馈且最终刷新拿到新 SW
+  if (!TARGET) {
+    appendFileSync(path.join(TMP_ROOT, 'web', 'sw.js'), '\n// e2e-sw-update-marker-' + Date.now() + '\n')
+    const swp = await newPage(BASE + '/')
+    const ssw = swp.sessionId
+    await sleep(1500) // 等首版 SW 注册并激活完成
+    // 确保旧版已 active，再触发 update 拉取新 sw.js
+    await evalIn(ssw, `(async () => {
+      const reg = await navigator.serviceWorker.ready;
+      await reg.update();
+    })()`)
+    // 上一步首次 update 可能刚拉旧缓存，再触发一次确保已取到带 marker 的新脚本
+    await evalIn(ssw, `(async () => {
+      const reg = await navigator.serviceWorker.getRegistration();
+      if (reg) await reg.update();
+    })()`)
+    let pillShown = false
+    try {
+      await waitFor(async () => (await evalIn(ssw, `!!document.querySelector('.sw-pill')`)), 12000)
+      pillShown = true
+    } catch { /* checked below */ }
+    check('sw update: new waiting worker triggers update pill', pillShown)
+
+    if (pillShown) {
+      await evalIn(ssw, `window.__beforeSwUpdateClick = '1'`)
+      await evalIn(ssw, `document.querySelector('.sw-pill').click()`)
+      // 立即反馈：点击后按钮变“正在更新…”或已开始刷新
+      await sleep(30)
+      const feedback = await evalIn(ssw, `JSON.stringify({ txt: document.querySelector('.sw-pill')?.innerText || '', gone: window.__beforeSwUpdateClick !== '1' })`).then((v) => JSON.parse(v || '{"txt":"","gone":true}')).catch(() => ({ txt: '', gone: true }))
+      const sawFeedback = feedback.txt.includes('正在更新') || feedback.gone
+      check('sw update: clicking pill gives immediate feedback ("正在更新…" or reload)', sawFeedback, JSON.stringify(feedback))
+      let reloadedFresh = false
+      try {
+        await waitFor(async () => {
+          const flag = await evalIn(ssw, `window.__beforeSwUpdateClick === '1'`).catch(() => true)
+          return !flag
+        }, 10000)
+        reloadedFresh = true
+      } catch { /* checked below */ }
+      await sleep(800)
+      const afterSw = await evalIn(ssw, `(async () => {
+        const reg = await navigator.serviceWorker.getRegistration();
+        const swText = await (await fetch('/sw.js', { cache: 'no-store' })).text();
+        return { ctrl: !!navigator.serviceWorker.controller, waiting: !!(reg && reg.waiting), pill: !!document.querySelector('.sw-pill'), hasMarker: swText.includes('e2e-sw-update-marker') };
+      })()`)
+      check('sw update: page reloaded on new SW without stuck pill', reloadedFresh && afterSw.hasMarker && !afterSw.waiting && !afterSw.pill, JSON.stringify({ reloadedFresh, afterSw }))
+    }
+    await closePage(swp)
+  }
 
   console.log(`\nRESULT pass=${pass} fail=${fail}`)
   process.exitCode = fail ? 1 : 0

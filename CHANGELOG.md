@@ -1,7 +1,7 @@
 # 更新日志（CHANGELOG）
 
 本项目采用双组件版本号：
-- **前端版本**（`app/package.json`）：当前 **v1.2.0**
+- **前端版本**（`app/package.json`）：当前 **v1.2.1**
 - **后端版本**（`server/server.py` 的 `VERSION`，`/api/health` 返回）：当前 **v0.3.1**
 
 两者独立演进，部署时保持兼容（同一提交的前后端配套发布）。
@@ -35,6 +35,16 @@
 
 ### 验证
 - `test_api.py` 58/58、`test_format.mjs` 6/6、`e2e.mjs` 42/42、`responsive.mjs` 26/26、ESLint/Prettier/构建/shell 语法全通过。
+
+## 2026-12-30 — 前端 v1.2.1 / 后端 v0.3.1（修复“点更新没反应”）
+
+- 用户反馈「有新版本会有提示，但是点击之后没有反应」。根因：原实现依赖 `virtual:pwa-register`（vite-plugin-pwa `prompt` 模式）的 `updateSW()`，其内部**只发送 `SKIP_WAITING` 消息，`_reloadPage` 参数并未使用**，是否刷新完全依赖 workbox-window 后续派发 `controlling` 且 `event.isUpdate === true`。当页面未被旧 SW 控制（`clientsClaim: false` 下会出现）、或在多标签下触发时机不吻合时，新 SW 虽然可能已在后台激活，但页面既不刷新、浮钮也不收起，表现为“点了没反应”；且点击瞬间按钮无任何文字反馈。
+- 修复：`swUpdate.ts` 改为直接基于原生 `navigator.serviceWorker.register('/sw.js', { scope: '/', updateViaCache: 'none' })` 管理更新（不再依赖 workbox-window 的事件链）：
+  - 通过 `installing` 状态机与 `reg.waiting` 检测待激活的新版本（首装不误报）。
+  - 点击后立即置 `swUpdating = true`，按钮立即变成「正在更新…」并禁用防连点。
+  - 直接向 `registration.waiting` 发送 `SKIP_WAITING`（1s 幂等补发一次）；同时监听 `controllerchange` 刷新；并加 **2 秒兜底定时器强制 `reload()`**；若点击时发现已无 `waiting`（如别的标签已激活），直接刷新。
+  - `updateViaCache: 'none'` 使页面打开时的版本检查也绕过 HTTP 缓存拉 `sw.js`（应对 Cloudflare 将 `sw.js` 浏览器缓存改成 4 小时）；保留 30 分钟与回前台主动 `registration.update()`。
+- 回归：E2E 改为在隔离临时 `web` 目录副本上测试，中途真实改写 `sw.js` 并 `registration.update()` 触发新版本安装 → 断言浮钮出现、点击即时反馈、页面真实刷新且新 SW 接管、浮钮不残留（E2E 共 50 项全过）。
 
 ## 2026-12-30 — 前端 v1.2.0 / 后端 v0.3.1（计时页清爽化：A 圆环简洁 + B 极简专注可切换）
 

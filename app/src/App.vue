@@ -17,7 +17,7 @@ import {
   toggleSound
 } from './lib/store'
 import { fmtClock } from './lib/format'
-import { applySwUpdate, swUpdateReady } from './lib/swUpdate'
+import { applySwUpdate, swUpdateReady, swUpdating } from './lib/swUpdate'
 
 initStore()
 
@@ -91,7 +91,13 @@ const pillRemain = computed(() => (active.value ? fmtClock(Math.ceil(remainingMs
       </button>
     </Transition>
 
-    <button v-if="swUpdateReady" type="button" class="sw-pill" @click="applySwUpdate">✨ 有新版本啦，点这里更新</button>
+    <button
+      v-if="swUpdateReady"
+      type="button"
+      class="sw-pill"
+      :disabled="swUpdating"
+      @click="applySwUpdate"
+    >{{ swUpdating ? '正在更新…' : '✨ 有新版本啦，点这里更新' }}</button>
 
     <BottomNav v-if="!active" :current="tab" @navigate="tab = $event" />
 
@@ -280,8 +286,9 @@ const pillRemain = computed(() => (active.value ? fmtClock(Math.ceil(remainingMs
   left: 50%;
   bottom: calc(var(--nav-space) + 8px);
   transform: translateX(-50%);
-  z-index: 45;
-  padding: 8px 16px;
+  z-index: 55;
+  padding: 10px 18px;
+  cursor: pointer;
   border-radius: 999px;
   background: var(--leaf);
   color: #fff;
@@ -289,6 +296,11 @@ const pillRemain = computed(() => (active.value ? fmtClock(Math.ceil(remainingMs
   font-weight: 800;
   box-shadow: 0 6px 16px rgba(51, 150, 103, 0.3);
   white-space: nowrap;
+}
+
+.sw-pill:disabled {
+  cursor: default;
+  opacity: 0.88;
 }
 
 .pill {
