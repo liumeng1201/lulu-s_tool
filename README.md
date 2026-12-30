@@ -2,7 +2,7 @@
 
 给女儿写作业用的番茄钟，以 PWA 网页形式提供接近原生 App 的体验，部署在 Altare 沙箱 `sg-sgp02` 上，公网地址 `https://lulu.altare.bhawk.de5.net`。
 
-> 版本约定：**前端 v1.1.2**（`app/package.json`）、**后端 v0.3.1**（`server/server.py` 的 `VERSION`，`/api/health` 返回后端版本号）。配套变更与历史见 [`CHANGELOG.md`](CHANGELOG.md)，第一轮 42 项审查问题及逐项修复状态见 [`docs/代码审查报告.md`](docs/代码审查报告.md)，第二轮残留问题与修复见 [`docs/代码审查报告-第二轮.md`](docs/代码审查报告-第二轮.md)。
+> 版本约定：**前端 v1.1.3**（`app/package.json`）、**后端 v0.3.1**（`server/server.py` 的 `VERSION`，`/api/health` 返回后端版本号）。配套变更与历史见 [`CHANGELOG.md`](CHANGELOG.md)，第一轮 42 项审查问题及逐项修复状态见 [`docs/代码审查报告.md`](docs/代码审查报告.md)，第二轮残留问题与修复见 [`docs/代码审查报告-第二轮.md`](docs/代码审查报告-第二轮.md)。
 
 ## 功能
 

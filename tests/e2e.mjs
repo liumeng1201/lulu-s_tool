@@ -346,6 +346,8 @@ try {
   txt = await textOf(s)
   await waitFor(async () => { txt = await textOf(s); return txt.includes('专注中') && /24:5\d/.test(txt) }, 8000)
   check('timer: countdown running (24:5x)', txt.includes('专注中') && /24:5\d/.test(txt), txt.slice(0, 160))
+  const wakeRunning = await evalIn(s, `document.querySelector('.wake-chip')?.innerText || ''`)
+  check('wake lock chip: shows keep-awake status while running', /屏幕常亮|常亮/.test(wakeRunning), wakeRunning)
   await shot(s, '02-timer-running')
 
   // ---- 暂停：时钟冻结 ----
@@ -355,6 +357,8 @@ try {
   const t2 = await evalIn(s, `document.querySelector('.t-clock').innerText`)
   txt = await textOf(s)
   check('timer: pause freezes clock', t1 === t2 && txt.includes('已暂停'), `${t1} vs ${t2}`)
+  const wakePaused = await evalIn(s, `document.querySelector('.wake-chip')?.innerText || ''`)
+  check('wake lock chip: shows not keeping awake while paused', wakePaused.includes('暂停时不常亮'), wakePaused)
   await shot(s, '03-timer-paused')
 
   // ---- 提前结束 -> 二次确认 -> 取消 ----

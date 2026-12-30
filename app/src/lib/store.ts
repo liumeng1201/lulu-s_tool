@@ -134,6 +134,9 @@ const outbox = ref<Op[]>(readListLS<Op>(KEY.outbox, isOp))
 export const syncState = ref<SyncState>('idle')
 export const lastSyncAt = ref(0)
 export const soundOn = ref<boolean>(readLS(KEY.prefs, { soundOn: true }, (v) => isRecord(v)).soundOn !== false)
+/** 屏幕常亮（Wake Lock）状态：供计时页提示是否真正生效 */
+export const wakeLockActive = ref(false)
+export const wakeLockSupported = ref(true)
 export const active = ref<ActiveTimer | null>(readLS<ActiveTimer | null>(KEY.active, null, isActiveTimer))
 export const pendingDone = ref<PendingDone | null>(readLS<PendingDone | null>(KEY.done, null, isPendingDone))
 /** 秒级跳动的“当前时间”，驱动倒计时与统计重绘（避免 4 次/秒无效重算） */
@@ -335,21 +338,32 @@ type WakeSentinel = { release: () => Promise<void>; addEventListener?: (type: st
 let wakeLock: WakeSentinel | null = null
 let wakeBusy = false
 
-async function acquireWakeLock(): Promise<void> {
+export async function acquireWakeLock(): Promise<void> {
   const nav = navigator as Navigator & { wakeLock?: { request: (t: 'screen') => Promise<WakeSentinel> } }
-  if (!nav.wakeLock || wakeLock || wakeBusy) return
+  if (!nav.wakeLock) {
+    wakeLockSupported.value = false
+    wakeLockActive.value = false
+    return
+  }
+  wakeLockSupported.value = true
+  if (wakeLock || wakeBusy) return
   wakeBusy = true
   try {
     const lock = await nav.wakeLock.request('screen')
     wakeLock = lock
+    wakeLockActive.value = true
     lock.addEventListener?.('release', () => {
-      if (wakeLock === lock) wakeLock = null
+      if (wakeLock === lock) {
+        wakeLock = null
+        wakeLockActive.value = false
+      }
       // 若计时仍在进行（非主动暂停/结束），自动重新申请屏幕常亮
       const a = active.value
       if (a && !a.paused) window.setTimeout(() => void acquireWakeLock(), 1500)
     })
   } catch {
-    /* 不支持或被拒绝：忽略，计时不受影响 */
+    // 被系统拒绝（省电模式、页面隐藏等）：标记未生效，UI 提示用户可点击重试
+    wakeLockActive.value = false
   } finally {
     wakeBusy = false
   }
@@ -358,6 +372,7 @@ async function acquireWakeLock(): Promise<void> {
 function releaseWakeLock(): void {
   const l = wakeLock
   wakeLock = null
+  wakeLockActive.value = false
   if (!l) return
   try {
     void l.release().catch(() => undefined)
