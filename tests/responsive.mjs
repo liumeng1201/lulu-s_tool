@@ -65,6 +65,7 @@ const PROFILE = path.join(TMP_ROOT, 'edge-profile')
 
 const SIZES = [
   { name: '360x640', w: 360, h: 640, mustFit: true },
+  { name: '390x640', w: 390, h: 640, mustFit: true },
   { name: '375x667', w: 375, h: 667, mustFit: true },
   { name: '390x680', w: 390, h: 680, mustFit: true },
   { name: '390x844', w: 390, h: 844, mustFit: true },
@@ -212,6 +213,49 @@ const MEASURE = `(() => {
 const fits = (m) => m.docScrollH <= m.h + 1 && m.pageScrollH <= m.pageClientH + 1 &&
   m.lastBottom <= m.navTop + 1 && m.scrollW <= m.w + 1 && m.outOfBounds.length === 0 && m.mainOverflowY === 'hidden'
 
+
+const MEASURE_DONE = `(() => {
+  const done = document.querySelector('.done');
+  if (!done) return null;
+  const skip = document.querySelector('.done-skip');
+  return {
+    h: window.innerHeight,
+    w: window.innerWidth,
+    doneClientH: done.clientHeight,
+    doneScrollH: done.scrollHeight,
+    skipBottom: skip ? Math.round(skip.getBoundingClientRect().bottom) : 0,
+    scrollW: document.documentElement.scrollWidth,
+    overflowY: getComputedStyle(done).overflowY
+  };
+})()`
+
+const fitsDone = (m) => !!m && m.doneScrollH <= m.doneClientH + 1 && m.skipBottom <= m.h + 1 && m.scrollW <= m.w + 1
+
+async function checkDoneFallback(s, label, m) {
+  const after = await evalIn(s, `(() => {
+    const done = document.querySelector('.done');
+    if (!done) return null;
+    done.scrollTop = done.scrollHeight;
+    const skip = document.querySelector('.done-skip');
+    return { skipBottom: skip ? Math.round(skip.getBoundingClientRect().bottom) : 0, h: window.innerHeight, overflowY: getComputedStyle(done).overflowY, scrollW: document.documentElement.scrollWidth, w: window.innerWidth };
+  })()`)
+  check(`${label} done fallback reachable`, !!after && after.overflowY === 'auto' && after.skipBottom <= after.h + 1 && after.scrollW <= after.w + 1,
+    JSON.stringify({ m, after }))
+}
+
+const SHOW_DONE = `(() => {
+  const d = { id: 'resp-done-' + Math.random().toString(36).slice(2, 10), plannedSec: 1500, actualSec: 1500,
+    startedAt: Date.now() - 1500000, endedAt: Date.now(), completed: true, recorded: true,
+    encouragement: '你认真起来的样子真好看，每一次坚持都了不起！' };
+  localStorage.setItem('lulu.done.v1', JSON.stringify(d));
+  window.dispatchEvent(new StorageEvent('storage', { key: 'lulu.done.v1' }));
+})()`
+
+const HIDE_DONE = `(() => {
+  localStorage.setItem('lulu.done.v1', 'null');
+  window.dispatchEvent(new StorageEvent('storage', { key: 'lulu.done.v1' }));
+})()`
+
 async function checkFallbackReachable(s, label, m) {
   // 兜底模式：极矮屏页面内部可滚动，滚到底后最底部的按钮必须完整出现在底栏之上
   const after = await evalIn(s, `(() => {
@@ -270,6 +314,16 @@ try {
       if (sz.mustFit) check(`${sz.name} timer fits one screen`, fits(timer), JSON.stringify(timer))
       else await checkFallbackReachable(s, `${sz.name} timer`, timer)
 
+      // 计时结束页（取最高的 completed 变体 + 较长鼓励语压力测）：正常尺寸一屏完整、极矮兜底可滚达底部按钮
+      await evalIn(s, SHOW_DONE)
+      await sleep(650)
+      const done = await evalIn(s, MEASURE_DONE)
+      await shot(s, `${sz.name}-done`)
+      if (sz.mustFit) check(`${sz.name} done fits one screen`, fitsDone(done), JSON.stringify(done))
+      else await checkDoneFallback(s, `${sz.name}`, done)
+      await evalIn(s, HIDE_DONE)
+      await sleep(200)
+
       await evalIn(s, `localStorage.setItem('lulu.active.v1', 'null')`)
     }
 
@@ -311,6 +365,30 @@ try {
     const bigFont = await evalIn(s, MEASURE)
     check('large root font (120%): no horizontal overflow & main not nested-scroll', bigFont.scrollW <= bigFont.w + 1 && bigFont.mainOverflowY === 'hidden', JSON.stringify(bigFont))
     await evalIn(s, `document.documentElement.style.fontSize = ''`)
+
+    // 结束页动态视口（不刷新）：390x844 -> 640 -> 844 均一屏放下
+    await setViewport(s, 390, 844, true)
+    await sleep(200)
+    await evalIn(s, SHOW_DONE)
+    await sleep(650)
+    for (const hh of [640, 844]) {
+      await setViewport(s, 390, hh, true)
+      await sleep(350)
+      const dm = await evalIn(s, MEASURE_DONE)
+      check(`dynamic(no-reload) done 390x${hh} fits`, fitsDone(dm), JSON.stringify(dm))
+    }
+    await setViewport(s, 844, 390, true)
+    await sleep(350)
+    await checkDoneFallback(s, 'dynamic(no-reload) rotate done 844x390', await evalIn(s, MEASURE_DONE))
+    await setViewport(s, 390, 844, true)
+    await sleep(250)
+    await evalIn(s, `document.documentElement.style.fontSize = '19.2px'`)
+    await sleep(300)
+    const doneBig = await evalIn(s, MEASURE_DONE)
+    check('large root font (120%) done: no horizontal overflow & single scroll container', !!doneBig && doneBig.scrollW <= doneBig.w + 1 && doneBig.overflowY === 'auto', JSON.stringify(doneBig))
+    await evalIn(s, `document.documentElement.style.fontSize = ''`)
+    await evalIn(s, HIDE_DONE)
+    await sleep(200)
 
     // 历史页：确认只有一层滚动容器
     await evalIn(s, `[...document.querySelectorAll('.nav-item')].find(b=>b.innerText.includes('历史')).click()`)

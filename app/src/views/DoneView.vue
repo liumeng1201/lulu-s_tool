@@ -92,7 +92,7 @@ function replayChime(): void {
       </div>
 
       <button type="button" class="btn btn-primary done-btn" :disabled="score === null" @click="submit">就选它！</button>
-      <button type="button" class="btn btn-ghost" ref="skipBtnRef" @click="skip">先不评价</button>
+      <button type="button" class="btn btn-ghost done-skip" ref="skipBtnRef" @click="skip">先不评价</button>
     </div>
   </div>
 </template>
@@ -103,32 +103,33 @@ function replayChime(): void {
   inset: 0;
   z-index: 60;
   overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
   background: radial-gradient(circle at 50% 0%, #fff3e4 0%, var(--bg) 55%);
-  padding: calc(20px + env(safe-area-inset-top, 0px)) 18px calc(26px + env(safe-area-inset-bottom, 0px));
+  padding:
+    calc(clamp(8px, 1.6dvh, 20px) + env(safe-area-inset-top, 0px))
+    18px
+    calc(clamp(8px, 1.8dvh, 26px) + env(safe-area-inset-bottom, 0px));
 }
 
+/* 结束页占满一屏：正常尺寸用 space-between 舒展铺满且不滚动，极矮屏内容自然增高在本容器内兜底滚动 */
 .done-body {
   position: relative;
   z-index: 2;
   width: 100%;
   max-width: 440px;
+  min-height: 100%;
   margin: 0 auto;
   display: flex;
   flex-direction: column;
   align-items: center;
+  justify-content: space-between;
+  gap: clamp(4px, 1dvh, 12px);
   text-align: center;
-  animation: rise 0.4s cubic-bezier(0.2, 1.2, 0.4, 1) both;
 }
 
-@keyframes rise {
-  from {
-    opacity: 0;
-    transform: translateY(26px) scale(0.96);
-  }
-  to {
-    opacity: 1;
-    transform: none;
-  }
+.done-body > * {
+  flex-shrink: 0;
 }
 
 .done-mascot-btn {
@@ -138,7 +139,7 @@ function replayChime(): void {
 }
 
 .done-mascot {
-  width: 128px;
+  width: clamp(64px, 14dvh, 124px);
   animation: cheer 1.1s ease-in-out infinite;
 }
 
@@ -153,30 +154,29 @@ function replayChime(): void {
 }
 
 .done-kicker {
-  margin-top: 8px;
-  padding: 6px 18px;
+  padding: clamp(3px, 0.6dvh, 6px) 16px;
   border-radius: 999px;
   background: var(--tomato);
   color: #fff;
-  font-size: 15px;
+  font-size: clamp(12.5px, 1.9dvh, 15px);
   font-weight: 800;
   letter-spacing: 1px;
+  line-height: 1.3;
   box-shadow: 0 4px 0 var(--tomato-dark);
 }
 
 .done-sub {
-  margin-top: 12px;
-  font-size: 28px;
+  font-size: clamp(20px, 3.2dvh, 28px);
   font-weight: 800;
+  line-height: 1.2;
   letter-spacing: 0.5px;
 }
 
 .bubble {
   position: relative;
-  margin-top: 16px;
   width: 100%;
-  padding: 18px 20px;
-  border-radius: 24px;
+  padding: clamp(10px, 1.8dvh, 18px) clamp(14px, 4vw, 20px);
+  border-radius: 20px;
   background: #fff;
   box-shadow: var(--shadow-card);
 }
@@ -184,55 +184,85 @@ function replayChime(): void {
 .bubble::before {
   content: "";
   position: absolute;
-  top: -9px;
+  top: -7px;
   left: 50%;
-  width: 20px;
-  height: 20px;
+  width: 16px;
+  height: 16px;
   background: #fff;
-  border-radius: 5px;
+  border-radius: 4px;
   transform: translateX(-50%) rotate(45deg);
 }
 
 .bubble p {
   position: relative;
-  font-size: 19px;
+  font-size: clamp(14px, 2.3dvh, 19px);
   font-weight: 700;
-  line-height: 1.6;
+  line-height: 1.4;
   color: var(--ink);
 }
 
 .tomato-get {
-  margin-top: 12px;
-  padding: 5px 14px;
+  padding: 3px 12px;
   border-radius: 999px;
   background: var(--leaf-soft);
   color: #1f7a50;
-  font-size: 13.5px;
+  font-size: clamp(11.5px, 1.7dvh, 13.5px);
   font-weight: 800;
+  line-height: 1.3;
 }
 
 .eval-block {
   width: 100%;
-  margin-top: 22px;
 }
 
 .eval-q {
-  font-size: 18px;
-  font-weight: 800;
+  font-size: clamp(14px, 2.1dvh, 18px);
+  line-height: 1.3;
 }
 
 .eval-q2 {
-  margin: 4px 0 14px;
-  font-size: 13px;
+  margin: 2px 0 clamp(6px, 1.2dvh, 14px);
+  font-size: clamp(11px, 1.6dvh, 13px);
+  line-height: 1.3;
   color: var(--ink-soft);
+}
+
+/* 通过 :deep 覆盖子组件内部尺寸，让评分选项在矮屏也更紧凑 */
+.eval-block :deep(.eval-item) {
+  padding: clamp(6px, 1.2dvh, 12px) 4px clamp(5px, 1dvh, 10px);
+  gap: clamp(3px, 0.7dvh, 6px);
+}
+
+.eval-block :deep(.eval-emoji) {
+  font-size: clamp(24px, 4.2dvh, 34px);
+}
+
+.eval-block :deep(.eval-label) {
+  font-size: clamp(11px, 1.6dvh, 12.5px);
 }
 
 .done-btn {
   width: 100%;
   max-width: 320px;
-  margin-top: 22px;
-  min-height: 62px;
-  font-size: 20px;
+  min-height: clamp(44px, 7.4dvh, 62px);
+  font-size: clamp(16px, 2.5dvh, 20px);
+}
+
+.done-skip {
+  min-height: clamp(30px, 4.8dvh, 44px);
+  padding: 0 12px;
+  font-size: clamp(12.5px, 1.8dvh, 15px);
+}
+
+.done-btn:focus-visible,
+.done-skip:focus-visible {
+  outline: 3px solid var(--tomato);
+  outline-offset: 3px;
+}
+
+.done :deep(.eval-item:focus-visible) {
+  outline: 3px solid var(--tomato);
+  outline-offset: 2px;
 }
 
 .confetti {
@@ -272,6 +302,42 @@ function replayChime(): void {
   100% {
     transform: translateY(105vh) rotate(540deg);
     opacity: 0;
+  }
+}
+
+/* 可视高度 <=680px（手机浏览器展开地址栏/工具栏常见高度）：收紧吉祥物与页边距 */
+@media (max-height: 680px) {
+  .done {
+    padding-top: calc(6px + env(safe-area-inset-top, 0px));
+    padding-bottom: calc(6px + env(safe-area-inset-bottom, 0px));
+  }
+  .done-body {
+    gap: clamp(3px, 0.8dvh, 8px);
+  }
+  .done-mascot {
+    width: 54px;
+  }
+  .bubble {
+    padding: 8px 14px;
+  }
+  .bubble p {
+    line-height: 1.35;
+  }
+  .eval-q2 {
+    margin-bottom: 4px;
+  }
+  .eval-block :deep(.eval-item) {
+    padding: 5px 4px 4px;
+  }
+}
+
+/* 极矮屏（如横屏/小窗）：进一步缩小吉祥物与次级间距，仍放不下时由 .done 单容器滚动兜底 */
+@media (max-height: 520px) {
+  .done-mascot {
+    width: 48px;
+  }
+  .eval-q2 {
+    margin-bottom: 4px;
   }
 }
 </style>
