@@ -1,7 +1,9 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import TimerPanel from './views/TimerPanel.vue'
-import PomodoroView from './views/PomodoroView.vue'
+import HomeView from './views/HomeView.vue'
+import HistoryView from './views/HistoryView.vue'
+import PoetryView from './views/PoetryView.vue'
 import DoneView from './views/DoneView.vue'
 import BottomNav from './components/BottomNav.vue'
 import { TOOLS } from './lib/tools'
@@ -10,10 +12,25 @@ import { applySwUpdate, swUpdateReady, swUpdating } from './lib/swUpdate'
 
 initStore()
 
-/** 当前学习工具（未来扩展「古诗词背诵」时切换 currentTool 并挂载对应视图） */
+/** 当前学习工具：番茄钟（含独立的计时记录页）/ 古诗文（占位） */
 const currentTool = ref('pomodoro')
-/** 只有 1 个工具时不显示底部工具切换栏；新增第 2 个工具后自动出现（计时中始终隐藏） */
+/** 番茄钟工具内的子页面：计时首页 / 独立的计时记录页 */
+const pomoPage = ref<'timer' | 'history'>('timer')
+/** 计时专注中隐藏底栏，把高度全部留给倒计时 */
 const showBottomNav = computed(() => TOOLS.length > 1 && !active.value)
+
+function navigateTool(id: string): void {
+  currentTool.value = id
+  if (id === 'pomodoro') pomoPage.value = 'timer'
+}
+
+// 进入计时专注态时回到番茄钟计时首页，结束后（含关闭评价页）自然落回计时页
+watch(active, (a) => {
+  if (a) {
+    currentTool.value = 'pomodoro'
+    pomoPage.value = 'timer'
+  }
+})
 
 const syncChip = computed(() => {
   if (syncState.value === 'syncing') return { cls: 'busy', text: '同步中' }
@@ -66,7 +83,9 @@ const syncChip = computed(() => {
 
     <main class="main">
       <TimerPanel v-if="active" />
-      <PomodoroView v-else-if="currentTool === 'pomodoro'" />
+      <PoetryView v-else-if="currentTool === 'poetry'" />
+      <HistoryView v-else-if="pomoPage === 'history'" @go-home="pomoPage = 'timer'" />
+      <HomeView v-else @open-history="pomoPage = 'history'" />
     </main>
 
     <button
@@ -77,7 +96,7 @@ const syncChip = computed(() => {
       @click="applySwUpdate"
     >{{ swUpdating ? '正在更新…' : '✨ 有新版本啦，点这里更新' }}</button>
 
-    <BottomNav v-if="showBottomNav" :items="TOOLS" :current="currentTool" @navigate="currentTool = $event" />
+    <BottomNav v-if="showBottomNav" :items="TOOLS" :current="currentTool" @navigate="navigateTool" />
 
     <Transition name="fade">
       <DoneView v-if="pendingDone" />
@@ -106,7 +125,7 @@ const syncChip = computed(() => {
 }
 
 .app.has-bottom-nav {
-  --nav-space: calc(80px + env(safe-area-inset-bottom, 0px));
+  --nav-space: calc(58px + env(safe-area-inset-bottom, 0px));
 }
 
 .app.timer-focus .brand-name {

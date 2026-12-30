@@ -27,7 +27,7 @@
   --radius-md: 18px;
   --shadow-card: 0 8px 24px rgba(176, 118, 88, 0.1);
   /* 固定底部导航占用的高度（含 iPhone 底部安全区），用于一屏布局精确让位 */
-  --nav-space: calc(80px + env(safe-area-inset-bottom, 0px));
+  --nav-space: calc(58px + env(safe-area-inset-bottom, 0px));
   --font-sans:
     ui-rounded, 'SF Pro Rounded', 'PingFang SC', 'HarmonyOS Sans SC', 'MiSans', 'Hiragino Sans GB', 'Microsoft YaHei',
     'Noto Sans SC', sans-serif;

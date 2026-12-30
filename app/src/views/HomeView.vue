@@ -4,6 +4,8 @@ import Mascot from '../components/Mascot.vue'
 import { customMin, nowTick, startTimer, todayStats } from '../lib/store'
 import { fmtDuration } from '../lib/format'
 
+const emit = defineEmits<{ (e: 'open-history'): void }>()
+
 const PRESETS = [
   { min: 5, tone: 'sun' },
   { min: 10, tone: 'leaf' },
@@ -44,6 +46,12 @@ function startCustom(): void {
 
 <template>
   <section class="page home">
+    <!-- 工具标题行：左侧工具名，右侧进入独立的计时记录页 -->
+    <div class="pomo-head">
+      <h2>🍅 番茄钟</h2>
+      <button type="button" class="hist-link" @click="emit('open-history')">计时记录 ›</button>
+    </div>
+
     <!-- 问候卡片 -->
     <div class="hello card">
       <div class="hello-mascot">
@@ -122,6 +130,46 @@ function startCustom(): void {
   gap: clamp(4px, 1.1dvh, 14px);
   padding-top: clamp(2px, 0.6dvh, 8px);
   padding-bottom: clamp(10px, 1.4dvh, 14px);
+}
+
+/* 标题行：左「🍅 番茄钟」+ 右「计时记录」胶囊按钮 */
+.pomo-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 0 2px 0 4px;
+}
+
+.pomo-head h2 {
+  font-size: clamp(18px, 2.5dvh, 22px);
+  font-weight: 800;
+  letter-spacing: 0.5px;
+  line-height: 1.25;
+}
+
+.hist-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: clamp(32px, 4.6dvh, 38px);
+  padding: 0 clamp(11px, 1.8dvh, 15px);
+  border-radius: 999px;
+  background: #fff;
+  box-shadow:
+    0 0 0 1.5px var(--line) inset,
+    0 2px 0 #f0dfd3;
+  color: var(--tomato-dark);
+  font-size: clamp(12px, 1.7dvh, 13.5px);
+  font-weight: 800;
+  line-height: 1;
+  white-space: nowrap;
+  transition: transform 0.08s ease, box-shadow 0.08s ease;
+}
+
+.hist-link:active {
+  transform: translateY(2px);
+  box-shadow: 0 0 0 1.5px var(--line) inset;
 }
 
 /* 问候卡 */
@@ -400,12 +448,27 @@ function startCustom(): void {
   line-height: 1.45;
 }
 
+/* 中等高度视口（如 1280×800 桌面窗口）：略收紧块间距，抵消标题行占用的高度，保持一屏不滚动 */
+@media (max-height: 820px) {
+  .home {
+    gap: clamp(4px, 0.8dvh, 9px);
+  }
+}
+
 /* 可视高度较矮的手机浏览器（地址栏占用后常见 640~680px）：压缩间距，保证一屏 */
 @media (max-height: 680px) {
   .home {
-    gap: clamp(2px, 0.6dvh, 6px);
+    gap: clamp(2px, 0.5dvh, 5px);
     padding-top: 2px;
     padding-bottom: 8px;
+  }
+  .pomo-head h2 {
+    font-size: 18px;
+  }
+  .hist-link {
+    height: 30px;
+    padding: 0 10px;
+    font-size: 12px;
   }
   .preset {
     height: clamp(48px, 9dvh, 66px);

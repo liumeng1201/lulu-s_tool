@@ -79,6 +79,9 @@ function confirmEval(): void {
 <template>
   <section class="page history">
     <header class="h-head">
+      <button type="button" class="h-back" @click="emit('go-home')">
+        <span aria-hidden="true">‹</span> 返回番茄钟
+      </button>
       <h2>我的计时记录</h2>
       <p>每一次专注都算数！</p>
     </header>
@@ -196,6 +199,29 @@ function confirmEval(): void {
 <style scoped>
 .history {
   padding-top: 8px;
+}
+
+.h-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-height: 36px;
+  margin: 0 0 10px -2px;
+  padding: 0 13px 0 10px;
+  border-radius: 999px;
+  background: #fff;
+  box-shadow:
+    0 0 0 1.5px var(--line) inset,
+    0 2px 0 #f0dfd3;
+  color: var(--ink-soft);
+  font-size: 13px;
+  font-weight: 700;
+  transition: transform 0.08s ease, box-shadow 0.08s ease;
+}
+
+.h-back:active {
+  transform: translateY(2px);
+  box-shadow: 0 0 0 1.5px var(--line) inset;
 }
 
 .h-head h2 {

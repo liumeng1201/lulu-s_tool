@@ -1,8 +1,8 @@
 # Lulu工具屋（tools-for-lulu）
 
-给女儿用的学习工具集合网页 App（原「LuLu 番茄钟」升级为「Lulu工具屋」），以 PWA 网页形式提供接近原生 App 的体验，部署在 Altare 沙箱 `sg-sgp02` 上，公网地址 `https://lulu.altare.bhawk.de5.net`。目前首个工具为「番茄钟」，后续计划加入「古诗词背诵」等学习工具（工具注册表见 `app/src/lib/tools.ts`）。
+给女儿用的学习工具集合网页 App（原「LuLu 番茄钟」升级为「Lulu工具屋」），以 PWA 网页形式提供接近原生 App 的体验，部署在 Altare 沙箱 `sg-sgp02` 上，公网地址 `https://lulu.altare.bhawk.de5.net`。目前底部有「番茄钟」与「古诗文」两个工具入口：番茄钟已完整可用（计时首页 + 独立的计时记录页），古诗文为占位页，后续加入古诗词背诵功能（工具注册表见 `app/src/lib/tools.ts`）。
 
-> 版本约定：**前端 v1.3.0**（`app/package.json`）、**后端 v0.3.1**（`server/server.py` 的 `VERSION`，`/api/health` 返回后端版本号）。配套变更与历史见 [`CHANGELOG.md`](CHANGELOG.md)，第一轮 42 项审查问题及逐项修复状态见 [`docs/代码审查报告.md`](docs/代码审查报告.md)，第二轮残留问题与修复见 [`docs/代码审查报告-第二轮.md`](docs/代码审查报告-第二轮.md)。
+> 版本约定：**前端 v1.4.0**（`app/package.json`）、**后端 v0.3.1**（`server/server.py` 的 `VERSION`，`/api/health` 返回后端版本号）。配套变更与历史见 [`CHANGELOG.md`](CHANGELOG.md)，第一轮 42 项审查问题及逐项修复状态见 [`docs/代码审查报告.md`](docs/代码审查报告.md)，第二轮残留问题与修复见 [`docs/代码审查报告-第二轮.md`](docs/代码审查报告-第二轮.md)。
 
 ## 功能
 
@@ -11,9 +11,10 @@
 - **计时中（清爽专注版）**：默认细圆环 + 大数字简洁视图（去动画/去重复提示/计时中收起底栏与多余顶栏信息，常亮状态平时只一颗小太阳、异常才提示可点击重试）；右上角「极简」一键切到超大数字 + 细进度线的极简专注模式（运行时仅留「暂停」，暂停后才出现继续/提前结束，记住选择）；屏幕常亮 Wake Lock 异常释放自动重申请，到点响铃 + 震动；关屏/锁屏/休眠唤醒后按绝对截止时间到点结算
 - **提前结束**：二次确认（"继续加油" / "确定结束"），弹窗支持 Esc 取消与焦点循环；记录标记为"提前结束"
 - **结束页**：全屏固定彩纸 + 随机鼓励语 + 自我评价四选一（🤩 超级专注 / 😊 认真专注 / 😅 有点分心 / 😴 有点累啦），可"先不评价"跳过；后台唤醒无声时点击吉祥物可重播提示音
-- **历史记录**：今天 / 本周统计卡片、按天分组（跨午夜自动刷新）、全部 / 已完成 / 未完成筛选、计划与实际时长、**补评**（点"补评"按钮或已有评价表情可修改）、删除（二次确认）
+- **计时记录（独立页面）**：番茄钟标题行右侧的「计时记录 ›」按钮进入独立页面（带「‹ 返回番茄钟」返回按钮，功能不变）：今天 / 本周统计卡片、按天分组（跨午夜自动刷新）、全部 / 已完成 / 未完成筛选、计划与实际时长、**补评**（点"补评"按钮或已有评价表情可修改）、删除（二次确认）
+- **底部工具栏**：两个紧凑小按钮「番茄钟 / 古诗文」（白底卡片风格、高度 46px 仅占 58px 高度；古诗文暂为"敬请期待"占位页），计时专注中自动隐藏，把屏幕留给倒计时
 - **跨端与多标签同步**：打开网页即用、无登录；离线可正常计时记录（本机 outbox），联网自动同步；多标签页间计时状态、完成页、outbox 实时同步合并；其他设备的删除通过服务端墓碑集合跨端传播
-- **儿童友好与一屏自适应**：暖色圆润卡片、大按钮、`100dvh` + `clamp()` 分档压缩、主区域单滚动容器（正常手机/iPad 尺寸不滚动即一屏显示完整，极矮横屏在页面内兜底滚动且不遮挡底栏按钮）；PWA 可"添加到主屏幕"全屏运行
+- **儿童友好与一屏自适应**：暖色圆润卡片、大按钮、`100dvh` + `clamp()` 分档压缩；番茄钟首页在正常手机/iPad/桌面尺寸**一屏完整显示且不可滑动**（极矮横屏仅在页内兜底滚动），计时记录页为独立滚动页面；PWA 可"添加到主屏幕"全屏运行
 - **PWA 非打断更新**：检测到新版本时不强制刷新正在计时的页面，而是弹出「✨ 有新版本啦，点这里更新」浮动按钮，由用户点击后再更新；点击立即变「正在更新…」，直接对等待中的新 SW 发 `SKIP_WAITING` 并在激活切换或 2 秒兜底后刷新（`updateViaCache: 'none'` 绕过浏览器对 `sw.js` 的 HTTP 缓存）
 
 ## 目录结构
@@ -29,7 +30,7 @@ server/server.py                 后端 v0.3.1（Python 3.12 标准库 + sqlite3
 server/run.sh                    进程看护循环（异常退出自动拉起，正常停止不重启）
 server/start.sh / stop.sh        启停脚本（pidfile + /proc cmdline 校验、等待健康检查、SIGTERM 优雅停机）
 app/                             前端源码（Vue 3 + Vite 5 + TypeScript + vite-plugin-pwa，ESLint 9 + Prettier）
-  src/views/                     PomodoroView（番茄钟合并页：计时+历史）HomeView TimerPanel DoneView HistoryView
+  src/views/                     HomeView（番茄钟首页）HistoryView（独立计时记录页）PoetryView（古诗文占位）TimerPanel DoneView
   src/components/                Mascot TimerRing EvalPicker（键盘方向键）ConfirmDialog（焦点/Esc）BottomNav
   src/lib/                       store.ts（状态/计时/同步/多标签合并）swUpdate.ts encourage sound eval format id
   eslint.config.js / .prettierrc.json
@@ -39,10 +40,10 @@ deploy/deploy.sh                 一键部署：上传临时目录 → 校验完
 deploy/bootstrap.sh              服务器幂等自举（nginx 补丁 + nginx -t 后 reload + 启动恢复链登记 + 启动服务）
 deploy/patch_nginx.py            往 /etc/nginx/conf.d/altare-dispatch.conf 登记 lulu 分发（幂等、自动备份、自身不 reload）
 deploy/make_icons.ps1            用 PowerShell GDI+ 重新生成图标
-tests/test_api.py                后端自测（53 项；自动在临时目录 + 随机空闲端口启动多个隔离实例）
+tests/test_api.py                后端自测（58 项；自动在临时目录 + 随机空闲端口启动多个隔离实例）
 tests/test_format.mjs            前端格式化/跨夏令时日期标签单测（6 项；需 node --experimental-strip-types）
-tests/e2e.mjs                    真实浏览器 E2E（39 项；默认自启隔离后端，不碰正式数据）
-tests/responsive.mjs             多尺寸/动态视口/横屏/大字体一屏自适应走查（26 项；默认自启隔离后端）
+tests/e2e.mjs                    真实浏览器 E2E（58 项；默认自启隔离后端，不碰正式数据）
+tests/responsive.mjs             多尺寸/动态视口/横屏/大字体一屏自适应走查（58 项；默认自启隔离后端）
 ```
 
 ## 服务器布局（/opt/lulu）与配置

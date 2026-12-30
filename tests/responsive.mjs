@@ -187,12 +187,11 @@ const MEASURE = `(() => {
   const nav = document.querySelector('.nav');
   const navTop = nav ? nav.getBoundingClientRect().top : window.innerHeight;
   const main = document.querySelector('.main');
-  const isMerged = !!document.querySelector('.pomo-scroll');
-  const page = isMerged ? document.querySelector('.pomo-scroll') : document.querySelector('.page.timer');
-  const startBtn = document.querySelector('.start-btn');
-  const last = isMerged ? startBtn : (document.querySelector('.t-end') || document.querySelector('.t-pause-btn'));
+  const homeEl = document.querySelector('.page.home');
+  const timerEl = document.querySelector('.page.timer');
+  const page = homeEl || timerEl;
+  const last = homeEl ? document.querySelector('.foot-tip') : (document.querySelector('.t-end') || document.querySelector('.t-pause-btn'));
   const mainStyle = main ? getComputedStyle(main) : null;
-  const innerHome = document.querySelector('.pomo-scroll > .home');
   const buttons = [...document.querySelectorAll('button')].filter(b => b.offsetParent !== null && !b.closest('.nav') && !b.closest('.dlg-mask') && !b.closest('.done'));
   const out = buttons.filter(b => {
     const r = b.getBoundingClientRect();
@@ -201,24 +200,21 @@ const MEASURE = `(() => {
   return {
     w: window.innerWidth,
     h: window.innerHeight,
-    isMerged: isMerged,
     docScrollH: document.documentElement.scrollHeight,
     scrollW: document.documentElement.scrollWidth,
     pageScrollH: page ? page.scrollHeight : 0,
     pageClientH: page ? page.clientHeight : 0,
     mainOverflowY: mainStyle ? mainStyle.overflowY : '',
-    innerHomeOverflowY: innerHome ? getComputedStyle(innerHome).overflowY : '',
     navTop: Math.round(navTop),
+    navH: Math.round(nav ? nav.getBoundingClientRect().height : 0),
+    mainPadB: Math.round(parseFloat(mainStyle ? mainStyle.paddingBottom : '0') || 0),
     lastBottom: last ? Math.round(last.getBoundingClientRect().bottom) : 0,
-    outOfBounds: isMerged ? [] : out,
-    pageKind: isMerged ? 'home' : 'timer'
+    outOfBounds: out,
+    pageKind: homeEl ? 'home' : 'timer'
   };
 })()`
 
 const fits = (m) => {
-  if (m.isMerged) {
-    return m.docScrollH <= m.h + 1 && m.scrollW <= m.w + 1 && m.mainOverflowY === 'hidden' && m.innerHomeOverflowY === 'visible' && m.lastBottom <= m.h + 1 && m.outOfBounds.length === 0
-  }
   return m.docScrollH <= m.h + 1 && m.pageScrollH <= m.pageClientH + 1 &&
     m.lastBottom <= m.navTop + 1 && m.scrollW <= m.w + 1 && m.outOfBounds.length === 0 && m.mainOverflowY === 'hidden'
 }
@@ -267,9 +263,9 @@ const HIDE_DONE = `(() => {
 
 async function checkFallbackReachable(s, label, m) {
   const after = await evalIn(s, `(() => {
-    const page = document.querySelector('.pomo-scroll, .page.timer');
+    const page = document.querySelector('.page.home, .page.timer');
     page.scrollTop = page.scrollHeight;
-    const target = page.classList.contains('pomo-scroll') ? (document.querySelector('.history') || document.querySelector('.start-btn')) : (document.querySelector('.t-end') || document.querySelector('.t-pause-btn'));
+    const target = page.classList.contains('home') ? document.querySelector('.foot-tip') : (document.querySelector('.t-end') || document.querySelector('.t-pause-btn'));
     const nav = document.querySelector('.nav');
     const navTop = nav ? nav.getBoundingClientRect().top : window.innerHeight;
     return { lastBottom: target ? Math.round(target.getBoundingClientRect().bottom) : 0, navTop: Math.round(navTop), scrollW: document.documentElement.scrollWidth, w: window.innerWidth, scrolled: Math.round(page.scrollTop) };
@@ -414,8 +410,92 @@ try {
     await sleep(300)
     await setViewport(s, 390, 844, true)
     await sleep(300)
-    const histScroll = await evalIn(s, `(() => { const m=document.querySelector('.main'); const ps=document.querySelector('.pomo-scroll'); const h=document.querySelector('.history'); return { title: document.title, mainOverflowY: getComputedStyle(m).overflowY, wrapOverflowY: getComputedStyle(ps).overflowY, histOverflowY: getComputedStyle(h).overflowY, hHeight: Math.round(ps.getBoundingClientRect().height), innerH: window.innerHeight }; })()`)
-    check('merged page single scroll container & Lulu工具屋 title', histScroll.title === 'Lulu工具屋' && histScroll.mainOverflowY === 'hidden' && histScroll.wrapOverflowY === 'auto' && histScroll.histOverflowY === 'visible' && histScroll.hHeight <= histScroll.innerH + 1, JSON.stringify(histScroll))
+    // 底部导航：两个紧凑按钮，占用高度明显小于旧版（64px 内）
+    const navInfo = await evalIn(s, `(() => {
+      const nav = document.querySelector('.nav');
+      const main = document.querySelector('.main');
+      return {
+        title: document.title,
+        items: [...document.querySelectorAll('.nav-item')].map(b => b.innerText.replace(/\s+/g, ' ').trim()),
+        navH: Math.round(nav ? nav.getBoundingClientRect().height : 0),
+        mainPadB: Math.round(parseFloat(getComputedStyle(main).paddingBottom) || 0),
+        navTop: Math.round(nav ? nav.getBoundingClientRect().top : 0),
+        innerH: window.innerHeight
+      };
+    })()`)
+    check('bottom nav: two compact buttons (height & reserved space ≤ 64px)',
+      navInfo.title === 'Lulu工具屋' && navInfo.items.length === 2 && navInfo.items[0].includes('番茄钟') && navInfo.items[1].includes('古诗文') &&
+      navInfo.navH > 0 && navInfo.navH <= 64 && navInfo.mainPadB <= 64 && navInfo.navTop + navInfo.navH <= navInfo.innerH + 1,
+      JSON.stringify(navInfo))
+
+    // 番茄钟首页：保持一屏不可滑动（390x844 及 640 高度都不产生滚动）
+    for (const hh of [844, 640]) {
+      await setViewport(s, 390, hh, true)
+      await sleep(300)
+      const hm = await evalIn(s, MEASURE)
+      check(`pomodoro home 390x${hh}: one screen, no scroll`, hm.pageKind === 'home' && fits(hm), JSON.stringify(hm))
+    }
+    await setViewport(s, 390, 844, true)
+    await sleep(200)
+
+    // 计时记录：独立页面，单一滚动容器且不嵌套；可返回番茄钟
+    await evalIn(s, `document.querySelector('.hist-link').click()`)
+    await sleep(450)
+    const histInfo = await evalIn(s, `(() => {
+      const main = document.querySelector('.main');
+      const h = document.querySelector('.page.history');
+      const nav = document.querySelector('.nav');
+      const back = document.querySelector('.h-back');
+      const first = document.querySelector('.empty') || document.querySelector('.item');
+      const navTop = nav ? nav.getBoundingClientRect().top : window.innerHeight;
+      return {
+        hasHist: !!h,
+        hasHome: !!document.querySelector('.page.home'),
+        mainOverflowY: getComputedStyle(main).overflowY,
+        histOverflowY: h ? getComputedStyle(h).overflowY : '',
+        hHeight: h ? Math.round(h.getBoundingClientRect().height) : 0,
+        innerH: window.innerHeight,
+        navVisible: !!nav && nav.getBoundingClientRect().bottom <= window.innerHeight + 1,
+        backH: back ? Math.round(back.getBoundingClientRect().height) : 0,
+        firstBottom: first ? Math.round(first.getBoundingClientRect().bottom) : 0,
+        navTop: Math.round(navTop),
+        scrollW: document.documentElement.scrollWidth,
+        w: window.innerWidth
+      };
+    })()`)
+    check('history page: standalone single scroll container, back button & compact nav visible',
+      histInfo.hasHist && !histInfo.hasHome && histInfo.mainOverflowY === 'hidden' && histInfo.histOverflowY === 'auto' &&
+      histInfo.hHeight <= histInfo.innerH + 1 && histInfo.navVisible && histInfo.backH >= 34 &&
+      histInfo.scrollW <= histInfo.w + 1 && (histInfo.firstBottom === 0 || histInfo.firstBottom <= histInfo.navTop + 1),
+      JSON.stringify(histInfo))
+    await evalIn(s, `document.querySelector('.h-back').click()`)
+    await sleep(400)
+    const backHome = await evalIn(s, `!!document.querySelector('.page.home') && !document.querySelector('.page.history')`)
+    check('history page: 返回番茄钟 button returns to one-screen home', backHome)
+
+    // 古诗文占位页：一屏居中，不横向溢出；底栏可切回番茄钟
+    await evalIn(s, `(() => { const b=[...document.querySelectorAll('.nav-item')].find(x=>x.innerText.includes('古诗文')); b.click(); })()`)
+    await sleep(450)
+    const poetry = await evalIn(s, `(() => {
+      const p = document.querySelector('.page.poetry');
+      return {
+        hasPage: !!p,
+        txt: (p && p.textContent) || '',
+        scrollH: p ? p.scrollHeight : 0,
+        clientH: p ? p.clientHeight : 0,
+        scrollW: document.documentElement.scrollWidth,
+        w: window.innerWidth,
+        on: document.querySelector('.nav-item.on')?.innerText || ''
+      };
+    })()`)
+    check('poetry placeholder: one screen centered, nav active state correct',
+      poetry.hasPage && poetry.txt.includes('古诗文') && poetry.txt.includes('准备中') && poetry.scrollH <= poetry.clientH + 1 &&
+      poetry.scrollW <= poetry.w + 1 && poetry.on.includes('古诗文'),
+      JSON.stringify(poetry).slice(0, 220))
+    await evalIn(s, `(() => { const b=[...document.querySelectorAll('.nav-item')].find(x=>x.innerText.includes('番茄钟')); b.click(); })()`)
+    await sleep(450)
+    const backPomo = await evalIn(s, `!!document.querySelector('.page.home') && !!document.querySelector('.presets')`)
+    check('bottom nav: switching back to 番茄钟 shows one-screen timer home', backPomo)
   } finally {
     try { await send('Browser.close') } catch { /* ignore */ }
     await sleep(400)

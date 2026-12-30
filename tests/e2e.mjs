@@ -256,13 +256,21 @@ async function clickText(sessionId, text, idx = 0) {
 }
 
 async function goHistory(sid) {
-  await evalIn(sid, `document.querySelector('.h-head')?.scrollIntoView({ block: 'start' })`).catch(() => undefined)
-  await sleep(200)
+  const already = await evalIn(sid, `!!document.querySelector('.page.history')`)
+  if (!already) {
+    const clicked = await evalIn(sid, `(() => { const b = document.querySelector('.hist-link'); if (b) { b.click(); return true } return false })()`)
+    if (!clicked) throw new Error('history entry button (.hist-link) not found')
+  }
+  await sleep(350)
 }
 
 async function goHome(sid) {
-  await evalIn(sid, `const el = document.querySelector('.pomo-scroll'); if (el) el.scrollTop = 0`).catch(() => undefined)
-  await sleep(200)
+  const onHome = await evalIn(sid, `!!document.querySelector('.page.home')`)
+  if (!onHome) {
+    const clicked = await evalIn(sid, `(() => { const b = document.querySelector('.h-back'); if (b) { b.click(); return true } return false })()`)
+    if (!clicked) throw new Error('history back button (.h-back) not found')
+  }
+  await sleep(300)
 }
 
 async function textOf(sessionId) {
@@ -350,8 +358,29 @@ try {
   check('rebrand: title & header brand are Lulu工具屋', brandInfo.title === 'Lulu工具屋' && brandInfo.brand === 'Lulu工具屋', JSON.stringify(brandInfo))
   const presets = await evalIn(s, `[...document.querySelectorAll('.preset .p-num')].map(x => x.innerText.trim())`)
   check('quick presets: values are 5/10/15/20/25/30', JSON.stringify(presets) === JSON.stringify(['5', '10', '15', '20', '25', '30']), JSON.stringify(presets))
-  const mergedOk = await evalIn(s, `!!document.querySelector('.presets') && !!document.querySelector('.h-stats') && !!document.querySelector('.seg') && (document.querySelector('.pomo-tool-head')?.innerText || '').includes('番茄钟')`)
-  check('merged page: timer controls and history on one 番茄钟 page (no tab switch needed)', mergedOk && !brandInfo.hasNav)
+  const navInfo = await evalIn(s, `({ items: [...document.querySelectorAll('.nav-item')].map(b => b.innerText.replace(/\\s+/g, ' ').trim()), navH: Math.round((document.querySelector('.nav')?.getBoundingClientRect().height) || 0), mainPadB: Math.round(parseFloat(getComputedStyle(document.querySelector('.main')).paddingBottom) || 0) })`)
+  check('bottom nav: two compact buttons 番茄钟 / 古诗文', navInfo.items.length === 2 && navInfo.items[0].includes('番茄钟') && navInfo.items[1].includes('古诗文') && navInfo.navH > 0 && navInfo.navH <= 64 && navInfo.mainPadB <= 64, JSON.stringify(navInfo))
+  const timerPageInfo = await evalIn(s, `({ head: document.querySelector('.pomo-head')?.innerText || '', btn: document.querySelector('.hist-link')?.innerText || '', hasHist: !!document.querySelector('.h-stats') || !!document.querySelector('.seg') || !!document.querySelector('.page.history') })`)
+  check('pomodoro page: header 番茄钟 + 计时记录 button, history separated out', timerPageInfo.head.includes('番茄钟') && timerPageInfo.btn.includes('计时记录') && !timerPageInfo.hasHist, JSON.stringify(timerPageInfo))
+  // 进入独立计时记录页 → 返回番茄钟
+  await evalIn(s, `document.querySelector('.hist-link').click()`)
+  await sleep(400)
+  const histEntry = await evalIn(s, `({ hasHist: !!document.querySelector('.page.history') && !!document.querySelector('.h-stats'), hasPresets: !!document.querySelector('.presets'), hasBack: !!document.querySelector('.h-back'), nav: !!document.querySelector('.nav') })`)
+  check('history page: standalone page with back button and bottom nav', histEntry.hasHist && !histEntry.hasPresets && histEntry.hasBack && histEntry.nav, JSON.stringify(histEntry))
+  await evalIn(s, `document.querySelector('.h-back').click()`)
+  await sleep(400)
+  const backOk = await evalIn(s, `!!document.querySelector('.page.home') && !document.querySelector('.page.history')`)
+  check('history page: back button returns to pomodoro timer page', backOk)
+  // 古诗文占位页 + 底栏切回番茄钟
+  await evalIn(s, `(() => { const b=[...document.querySelectorAll('.nav-item')].find(x=>x.innerText.includes('古诗文')); b.click(); })()`)
+  await sleep(400)
+  const poetryInfo = await evalIn(s, `({ txt: document.body.textContent || '', on: document.querySelector('.nav-item.on')?.innerText || '', hasTimer: !!document.querySelector('.presets') })`)
+  check('poetry: bottom nav switches to 古诗文 placeholder page', poetryInfo.txt.includes('古诗文') && poetryInfo.txt.includes('准备中') && !poetryInfo.hasTimer && poetryInfo.on.includes('古诗文'), JSON.stringify(poetryInfo).slice(0, 160))
+  await shot(s, '01b-poetry')
+  await evalIn(s, `(() => { const b=[...document.querySelectorAll('.nav-item')].find(x=>x.innerText.includes('番茄钟')); b.click(); })()`)
+  await sleep(400)
+  const navBackOk = await evalIn(s, `!!document.querySelector('.page.home') && !!document.querySelector('.presets') && (document.querySelector('.nav-item.on')?.innerText || '').includes('番茄钟')`)
+  check('bottom nav: 番茄钟 returns to timer page', navBackOk)
   try {
     await waitFor(async () => (await textOf(s)).includes('已同步'), 10000)
     txt = await textOf(s)
