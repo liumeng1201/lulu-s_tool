@@ -70,9 +70,12 @@ const emit = defineEmits<{ (e: 'navigate', id: string): void }>()
   transform: translateY(2px);
 }
 
+/* 选中态用柔和浅番茄底 + 深色文字 + 细描边，清晰但不抢内容注意力 */
 .nav-item.on {
-  color: #fff;
-  background: var(--tomato);
-  box-shadow: 0 3px 0 var(--tomato-dark), 0 5px 12px rgba(223, 84, 71, 0.24);
+  color: #b23a2e;
+  background: var(--tomato-soft);
+  box-shadow:
+    0 0 0 1.5px rgba(223, 84, 71, 0.28) inset,
+    0 2px 0 #f3c4bb;
 }
 </style>

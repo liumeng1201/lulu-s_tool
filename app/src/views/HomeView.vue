@@ -298,14 +298,15 @@ function startCustom(): void {
   box-shadow: 0 1px 0 #b3d9f7;
 }
 
+/* 25 分钟同样采用柔和糖果色，与其余 5 个快速预设保持一致，不抢「开始专注」主按钮的视觉 */
 .t-tomato {
-  color: #fff;
-  background: var(--tomato);
-  box-shadow: 0 5px 0 var(--tomato-dark);
+  color: #b23a2e;
+  background: var(--tomato-soft);
+  box-shadow: 0 5px 0 #f2b4ab;
 }
 
 .t-tomato:active {
-  box-shadow: 0 1px 0 var(--tomato-dark);
+  box-shadow: 0 1px 0 #f2b4ab;
 }
 
 .t-grape {
