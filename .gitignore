@@ -11,8 +11,9 @@ web/
 .env.local
 *.env.local
 
-# 数据库与备份、手工备份文件
+# 数据库与备份、手工备份文件（运行时数据；poetry.db 为随仓库发布的只读内容库，例外放行）
 *.db
+!server/poetry.db
 *.db-wal
 *.db-shm
 *.bak

@@ -407,6 +407,120 @@ def main():
         ids_after = [x["id"] for x in j(a.call("GET", "/api/sessions"))["sessions"]]
         check("delete removes session row even when deletedAt < updatedAt (P2-13)", "del-semantics-01" not in ids_after)
 
+        # ================= 古诗文模块：只读内容库 + 进度同步 =================
+        pdb = sqlite3.connect(f"file:{ROOT / 'server' / 'poetry.db'}?mode=ro", uri=True)
+        key1 = pdb.execute("SELECT piece_key FROM pieces WHERE id=1").fetchone()[0]
+        title1 = pdb.execute("SELECT title FROM pieces WHERE id=1").fetchone()[0]
+        pdb.close()
+        re_key = re.compile(r"^p\d{3}-[0-9a-f]{8}$")
+
+        r = a.call("GET", "/api/poetry/stages")
+        b = j(r)
+        check("poetry stages 200 with explicit 小学→初中→高中 order and totals",
+              r[0] == 200 and [x["stage"] for x in b["stages"]] == ["小学", "初中", "高中"]
+              and [x["total"] for x in b["stages"]] == [75, 60, 72], b.get("stages"))
+        st_etag = r[2].get("ETag") or r[2].get("etag") or ""
+        st_hdrs = {k.lower(): v for k, v in r[2].items()}
+        check("poetry stages weak ETag & private no-cache", st_etag.startswith('W/"')
+              and st_hdrs.get("cache-control") == "private, no-cache", st_hdrs)
+        check("poetry stages no volatile serverTime (stable for 304)", "serverTime" not in b)
+        r304 = a.call("GET", "/api/poetry/stages", headers={"If-None-Match": st_etag})
+        check("poetry stages If-None-Match -> 304 empty", r304[0] == 304 and r304[1] == b"", (r304[0], len(r304[1])))
+
+        r = a.call("GET", "/api/poetry/pieces?stage=" + urllib.parse.quote("小学"))
+        b = j(r)
+        ids = [x["id"] for x in b["pieces"]]
+        check("poetry pieces list sorted by id ascending with 75 items",
+              r[0] == 200 and len(b["pieces"]) == 75 and ids == sorted(ids) and ids[0] == 1, (len(b["pieces"]), ids[:3]))
+        check("poetry pieces item fields complete (pieceKey/title/author)",
+              all(re_key.fullmatch(x["pieceKey"]) and x["title"] and x["author"] for x in b["pieces"]))
+        check("pieces invalid stage -> 400", a.call("GET", "/api/poetry/pieces?stage=" + urllib.parse.quote("幼儿园"))[0] == 400)
+        check("pieces missing stage -> 400", a.call("GET", "/api/poetry/pieces")[0] == 400)
+
+        r = a.call("GET", "/api/poetry/piece/1")
+        b = j(r)
+        p = b["piece"]
+        check("poetry piece detail full fields",
+              r[0] == 200 and p["id"] == 1 and p["pieceKey"] == key1 and p["title"] == title1
+              and p["content"] and p["translation"] and p["author"]["bio"], p["title"])
+        check("poetry piece author has dynasty & representativeWorks fields",
+              isinstance(p["author"]["dynasty"], str) and isinstance(p["author"]["representativeWorks"], str))
+        pc_etag = r[2].get("ETag") or r[2].get("etag")
+        check("poetry piece 304 via If-None-Match", a.call("GET", "/api/poetry/piece/1", headers={"If-None-Match": pc_etag})[0] == 304)
+        check("piece non-integer id -> 400", a.call("GET", "/api/poetry/piece/abc")[0] == 400)
+        check("piece unknown id -> 404", a.call("GET", "/api/poetry/piece/9999")[0] == 404)
+        check("unknown poetry GET -> 404", a.call("GET", "/api/poetry/unknown")[0] == 404)
+        check("unknown poetry POST -> 404", a.call("POST", "/api/poetry/nope", {"items": []})[0] == 404)
+
+        nowp = int(time.time() * 1000)
+        r = a.call("POST", "/api/poetry/progress", {"items": [{"pieceKey": key1, "marked": 1, "updatedAt": nowp, "device": "test"}]})
+        b = j(r)
+        check("progress upsert applied", r[0] == 200 and b["result"]["applied"] == 1
+              and any(x["pieceKey"] == key1 and x["marked"] is True for x in b["progress"]), b.get("result"))
+        check("progress GET returns full list", any(x["pieceKey"] == key1 for x in j(a.call("GET", "/api/poetry/progress"))["progress"]))
+
+        r = a.call("POST", "/api/poetry/progress", {"items": [{"pieceKey": key1, "marked": 0, "updatedAt": nowp - 1000, "device": "test"}]})
+        b = j(r)
+        got = [x for x in b["progress"] if x["pieceKey"] == key1][0]
+        check("progress older update skipped (LWW)", b["result"]["applied"] == 0 and got["marked"] is True, b["result"])
+
+        r = a.call("POST", "/api/poetry/progress", {"items": [
+            {"pieceKey": key1, "marked": 0, "updatedAt": nowp + 2000, "device": "test"},
+            {"pieceKey": "p999-00000000", "marked": 1, "updatedAt": nowp + 2000, "device": "test"},
+        ]})
+        b = j(r)
+        got = [x for x in b["progress"] if x["pieceKey"] == key1][0]
+        check("progress unknown pieceKey skipped with invalidIds, batch not rejected",
+              b["result"]["applied"] == 1 and b["result"]["invalidIds"] == ["p999-00000000"] and got["marked"] is False, b["result"])
+
+        check("progress marked=2 -> 400", a.call("POST", "/api/poetry/progress", {"items": [{"pieceKey": key1, "marked": 2, "updatedAt": nowp}]})[0] == 400)
+        check("progress marked=true (bool) -> 400", a.call("POST", "/api/poetry/progress", {"items": [{"pieceKey": key1, "marked": True, "updatedAt": nowp}]})[0] == 400)
+        check("progress bad pieceKey -> 400", a.call("POST", "/api/poetry/progress", {"items": [{"pieceKey": "evil", "marked": 1, "updatedAt": nowp}]})[0] == 400)
+        check("progress items not list -> 400", a.call("POST", "/api/poetry/progress", {"items": "nope"})[0] == 400)
+        check("progress 301 items -> 400",
+              a.call("POST", "/api/poetry/progress", {"items": [{"pieceKey": key1, "marked": 1, "updatedAt": nowp}] * 301})[0] == 400)
+        check("progress text/plain -> 415 (CSRF)",
+              a.call("POST", "/api/poetry/progress", raw=b'{"items":[]}', headers={"Content-Type": "text/plain"})[0] == 415)
+
+        # ================= 古诗文内容库热替换（LULU_POETRY_DB 指向临时副本，不改仓库文件） =================
+        hot_dir = tmp_root / "poetry_hot"
+        hot_dir.mkdir()
+        hot_db = hot_dir / "poetry.db"
+        shutil.copyfile(ROOT / "server" / "poetry.db", hot_db)
+        hot = Instance(tmp_root, "poetryhot", LULU_TEST_MODE="1", LULU_POETRY_DB=str(hot_db))
+        insts.append(hot)
+        r = hot.call("GET", "/api/poetry/piece/1")
+        hot_etag1 = r[2].get("ETag") or r[2].get("etag")
+        hw = sqlite3.connect(str(hot_db))
+        hw.execute("UPDATE pieces SET title='热替换测试篇' WHERE id=1")
+        hw.commit()
+        hw.close()
+        time.sleep(0.05)
+        r = hot.call("GET", "/api/poetry/piece/1")
+        b = j(r)
+        hot_etag2 = r[2].get("ETag") or r[2].get("etag")
+        check("poetry db hot-swap: fingerprint change triggers reconnect without restart",
+              r[0] == 200 and b["piece"]["title"] == "热替换测试篇" and hot_etag2 != hot_etag1, (b["piece"]["title"], hot_etag1, hot_etag2))
+
+        # test-reset 同步清空 progress
+        r = a.call("POST", "/api/poetry/progress", {"items": [{"pieceKey": key1, "marked": 1, "updatedAt": int(time.time() * 1000), "device": "t"}]})
+        check("progress seeded before reset", any(x["pieceKey"] == key1 for x in j(r)["progress"]))
+        a.call("POST", "/api/test-reset")
+        check("test-reset clears progress too", j(a.call("GET", "/api/poetry/progress"))["progress"] == [])
+        # 恢复会话基线（后续用例依赖实例 a 的会话数据）
+        a.sync([{"op": "upsert", "data": s1}, {"op": "upsert", "data": s2}])
+
+        # ================= 古诗文接口鉴权（API Key 开启时） =================
+        check("api key set: poetry stages without key -> 401", k.call("GET", "/api/poetry/stages")[0] == 401)
+        check("api key set: poetry progress without key -> 401", k.call("GET", "/api/poetry/progress")[0] == 401)
+        check("api key set: poetry stages with key -> 200", k.call("GET", "/api/poetry/stages", headers={"X-Lulu-Key": "secret-test-key"})[0] == 200)
+
+        # ================= 古诗文只读限流独立配置 =================
+        pl = Instance(tmp_root, "poetrylimit", LULU_RATE_LIMIT_POETRY_PER_MIN="3")
+        insts.append(pl)
+        pcodes = [pl.call("GET", "/api/poetry/stages")[0] for _ in range(4)]
+        check("poetry read rate limit 3/min -> 4th returns 429", pcodes[:3] == [200] * 3 and pcodes[3] == 429, pcodes)
+
         print(f"\nALL PASS ({COUNT} checks)")
     finally:
         for inst in insts:
