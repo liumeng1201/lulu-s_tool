@@ -1,7 +1,7 @@
 /** 古诗文模块状态与同步：学段列表/篇目缓存、背诵进度（跨设备 LWW 同步 + 离线 outbox）。
  * 数据来源：后端只读内容库接口 /api/poetry/*（见 docs/古诗文模块开发计划.md 第四节契约）。 */
 import { computed, ref } from 'vue'
-import { adjustClockOffset, authHeaders, DEVICE, readListLS, readLS, readRecordLS, serverNow, writeLS } from './local'
+import { adjustClockOffset, authHeaders, DEVICE, readListLS, readRecordLS, serverNow, writeLS } from './local'
 
 export interface PoetryPieceBrief {
   id: number
@@ -87,6 +87,8 @@ function isStageList(v: unknown): v is PoetryPieceBrief[] {
       (x) =>
         typeof x === 'object' &&
         x !== null &&
+        typeof (x as { id?: unknown }).id === 'number' &&
+        Number.isFinite((x as { id: number }).id) &&
         typeof (x as { pieceKey?: unknown }).pieceKey === 'string' &&
         typeof (x as { title?: unknown }).title === 'string',
     )
@@ -117,7 +119,7 @@ function isOutboxItem(v: unknown): v is ProgressOutboxItem {
 
 // ---------------------------------------------------------------- 状态
 /** 学段总篇数（来自 /api/poetry/stages，本地缓存供离线展示） */
-export const stageTotals = ref<Array<{ stage: string; total: number }>>(readLS(KEY.stages, [], isStageTotal))
+export const stageTotals = ref<Array<{ stage: string; total: number }>>(readListLS(KEY.stages, isStageTotal))
 /** 各学段篇目简表（id/pieceKey/标题/作者…，本地缓存；进入首页时按需拉取全部三个学段） */
 export const stageLists = ref<Record<string, PoetryPieceBrief[]>>(
   readRecordLS<PoetryPieceBrief[]>(KEY.stageLists, isStageList),
@@ -136,9 +138,12 @@ export const poetrySyncState = ref<PoetryState>('idle')
 export const poetryPendingCount = computed(() => outbox.value.length)
 
 let started = false
+let loadingHome = false
 let syncing = false
 let retryTimer: number | undefined
 let retryDelay = MIN_RETRY_MS
+let homeRetryTimer: number | undefined
+let homeRetryDelay = MIN_RETRY_MS
 let channel: BroadcastChannel | null = null
 
 // ---------------------------------------------------------------- 持久化
@@ -210,45 +215,69 @@ function stateFromStatus(status: number): PoetryState {
   return 'error'
 }
 
-/** 首页数据：学段总数 + 三个学段的篇目简表（并发拉取，结果缓存供离线） */
-export async function loadHome(force = false): Promise<void> {
-  if (poetryState.value === 'loading') return
-  if (!force && stageTotals.value.length > 0 && STAGES.every((s) => stageLists.value[s]?.length)) {
-    poetryState.value = 'idle'
-    return
+function scheduleHomeRetry(): void {
+  if (homeRetryTimer !== undefined) return
+  homeRetryTimer = window.setTimeout(() => {
+    homeRetryTimer = undefined
+    void loadHome(true)
+  }, homeRetryDelay)
+  homeRetryDelay = Math.min(MAX_RETRY_MS, homeRetryDelay * 2)
+}
+
+function clearHomeRetry(): void {
+  if (homeRetryTimer !== undefined) {
+    window.clearTimeout(homeRetryTimer)
+    homeRetryTimer = undefined
   }
-  poetryState.value = 'loading'
+  homeRetryDelay = MIN_RETRY_MS
+}
+
+/** 首页数据：stale-while-revalidate——有本地缓存先秒开展示，后台仍发起校验让 HTTP ETag/304 生效（替换 poetry.db 后可自动更新） */
+export async function loadHome(force = false): Promise<void> {
+  if (loadingHome) return
+  const hasCache = stageTotals.value.length > 0 && STAGES.every((s) => stageLists.value[s]?.length)
+  if (!hasCache) poetryState.value = 'loading'
+  else if (poetryState.value !== 'idle') poetryState.value = 'idle'
+  loadingHome = true
   try {
     const r = await fetchJson<{ ok: boolean; stages: Array<{ stage: string; total: number }> }>('/api/poetry/stages')
     if (r.status !== 200 || !r.data?.ok) {
-      poetryState.value = stateFromStatus(r.status)
-      scheduleRetry()
+      const st = stateFromStatus(r.status)
+      if (!hasCache || force) poetryState.value = st
+      if (st !== 'auth') scheduleHomeRetry()
       return
     }
     if (Array.isArray(r.data.stages)) {
       stageTotals.value = r.data.stages.filter(isStageTotal)
       persistStages()
     }
+    const results = await Promise.all(
+      STAGES.map((s) =>
+        fetchJson<{ ok: boolean; pieces: PoetryPieceBrief[] }>(
+          `/api/poetry/pieces?stage=${encodeURIComponent(s)}`,
+        ).then((res) => ({ stage: s, res })),
+      ),
+    )
     const lists: Record<string, PoetryPieceBrief[]> = { ...stageLists.value }
-    for (const s of STAGES) {
-      const res = await fetchJson<{ ok: boolean; pieces: PoetryPieceBrief[] }>(
-        `/api/poetry/pieces?stage=${encodeURIComponent(s)}`,
-      )
+    for (const { stage, res } of results) {
       if (res.status !== 200 || !res.data?.ok || !Array.isArray(res.data.pieces)) {
-        poetryState.value = stateFromStatus(res.status)
-        scheduleRetry()
+        const st = stateFromStatus(res.status)
+        if (!hasCache || force) poetryState.value = st
+        if (st !== 'auth') scheduleHomeRetry()
         return
       }
-      lists[s] = res.data.pieces
+      lists[stage] = res.data.pieces
     }
     stageLists.value = lists
     persistStageLists()
     poetryState.value = 'idle'
-    retryDelay = MIN_RETRY_MS
+    clearHomeRetry()
     void syncProgress()
   } catch {
-    poetryState.value = navigator.onLine === false ? 'offline' : 'error'
-    scheduleRetry()
+    if (!hasCache || force) poetryState.value = navigator.onLine === false ? 'offline' : 'error'
+    scheduleHomeRetry()
+  } finally {
+    loadingHome = false
   }
 }
 
@@ -276,17 +305,21 @@ export async function ensureStageList(stage: string): Promise<boolean> {
 
 const detailCache = new Map<number, PoetryPieceDetail>()
 
-/** 单篇详情（内存缓存；失败返回 null 并由调用方展示错误态） */
-export async function fetchPiece(id: number): Promise<PoetryPieceDetail | null> {
+/** 单篇详情（内存缓存；区分 ok / auth / offline / error 以便页面给出准确提示） */
+export async function fetchPiece(
+  id: number,
+): Promise<{ status: 'ok'; piece: PoetryPieceDetail } | { status: 'auth' | 'offline' | 'error' }> {
   const cached = detailCache.get(id)
-  if (cached) return cached
+  if (cached) return { status: 'ok', piece: cached }
   try {
     const r = await fetchJson<{ ok: boolean; piece: PoetryPieceDetail }>(`/api/poetry/piece/${id}`)
-    if (r.status !== 200 || !r.data?.ok || !r.data.piece) return null
+    if (r.status !== 200 || !r.data?.ok || !r.data.piece) {
+      return { status: stateFromStatus(r.status) as 'auth' | 'offline' | 'error' }
+    }
     detailCache.set(id, r.data.piece)
-    return r.data.piece
+    return { status: 'ok', piece: r.data.piece }
   } catch {
-    return null
+    return { status: navigator.onLine === false ? 'offline' : 'error' }
   }
 }
 
@@ -309,14 +342,14 @@ export function isMarked(pieceKey: string): boolean {
 
 /** 标记/取消标记：乐观更新本机并入 outbox，联网后 LWW 同步（离线/失败不回滚） */
 export function setMarked(pieceKey: string, marked: boolean): void {
+  const prev = progressMap.value[pieceKey]?.updatedAt ?? 0
+  const ts = Math.max(serverNow(), prev + 1)
   progressMap.value = {
     ...progressMap.value,
-    [pieceKey]: { pieceKey, marked, updatedAt: serverNow(), device: DEVICE },
+    [pieceKey]: { pieceKey, marked, updatedAt: ts, device: DEVICE },
   }
   persistProgress()
-  outbox.value = mergeOutboxes(outbox.value, [
-    { pieceKey, marked: marked ? 1 : 0, updatedAt: serverNow(), device: DEVICE },
-  ])
+  outbox.value = mergeOutboxes(outbox.value, [{ pieceKey, marked: marked ? 1 : 0, updatedAt: ts, device: DEVICE }])
   persistOutbox()
   channel?.postMessage('changed')
   void syncProgress()
@@ -370,8 +403,9 @@ async function doSyncProgress(): Promise<void> {
       progress?: PoetryProgressEntry[]
     }>('/api/poetry/progress', { method: 'POST', body: JSON.stringify({ items: sent }) })
     if (r.status !== 200 || !r.data?.ok) {
-      poetrySyncState.value = stateFromStatus(r.status)
-      scheduleRetry()
+      const st = stateFromStatus(r.status)
+      poetrySyncState.value = st
+      if (st !== 'auth') scheduleRetry()
       return
     }
     if (typeof r.data.serverTime === 'number') adjustClockOffset(r.data.serverTime)
@@ -431,7 +465,10 @@ export function initPoetry(): void {
   } catch {
     channel = null
   }
-  window.addEventListener('online', () => void syncProgress())
+  window.addEventListener('online', () => {
+    void syncProgress()
+    if (!stageTotals.value.length || !STAGES.every((s) => stageLists.value[s]?.length)) void loadHome()
+  })
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) {
       void syncProgress()

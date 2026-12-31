@@ -6,20 +6,20 @@ const props = defineProps<{ stage: string; id: number }>()
 const emit = defineEmits<{ (e: 'back'): void; (e: 'navigate', id: number): void }>()
 
 const piece = ref<PoetryPieceDetail | null>(null)
-const state = ref<'loading' | 'idle' | 'error'>('loading')
+const state = ref<'loading' | 'idle' | 'auth' | 'offline' | 'error'>('loading')
 /** 请求序号：快速连点上一首/下一首时只应用最后一次请求的结果，防旧响应覆盖当前诗文 */
 let requestSeq = 0
 
 async function load(id: number): Promise<void> {
   const seq = ++requestSeq
   state.value = 'loading'
-  const p = await fetchPiece(id)
+  const res = await fetchPiece(id)
   if (seq !== requestSeq) return // 已有更新的请求，丢弃本次结果
-  if (!p) {
-    state.value = 'error'
+  if (res.status !== 'ok') {
+    state.value = res.status
     return
   }
-  piece.value = p
+  piece.value = res.piece
   state.value = 'idle'
   requestAnimationFrame(() => {
     if (scrollEl.value) scrollEl.value.scrollTop = 0
@@ -34,8 +34,16 @@ watch(
 
 const list = computed(() => stageLists.value[props.stage] ?? [])
 const index = computed(() => list.value.findIndex((x) => x.id === props.id))
-const prevId = computed(() => (list.value.length ? list.value[(index.value - 1 + list.value.length) % list.value.length]?.id ?? props.id : props.id))
-const nextId = computed(() => (list.value.length ? list.value[(index.value + 1) % list.value.length]?.id ?? props.id : props.id))
+const prevId = computed(() => {
+  const len = list.value.length
+  if (!len || index.value < 0) return props.id
+  return list.value[(index.value - 1 + len) % len]?.id ?? props.id
+})
+const nextId = computed(() => {
+  const len = list.value.length
+  if (!len || index.value < 0) return props.id
+  return list.value[(index.value + 1) % len]?.id ?? props.id
+})
 
 const markedNow = computed(() => (piece.value ? isMarked(piece.value.pieceKey) : false))
 
@@ -47,7 +55,12 @@ function toggleMarked(): void {
 
 const scrollEl = ref<HTMLElement | null>(null)
 
-const stateText = computed(() => (state.value === 'loading' ? '正在加载诗文…' : '加载出了点问题，请返回后重试'))
+const stateText = computed(() => {
+  if (state.value === 'loading') return '正在加载诗文…'
+  if (state.value === 'auth') return '需要访问密钥才能读取古诗文内容'
+  if (state.value === 'offline') return '现在没联网，联网后重试即可阅读'
+  return '加载出了点问题，请稍后重试'
+})
 </script>
 
 <template>
@@ -60,14 +73,16 @@ const stateText = computed(() => (state.value === 'loading' ? '正在加载诗�
     <div ref="scrollEl" class="piece-scroll">
       <template v-if="piece && state !== 'loading'">
         <article class="reader">
-          <h2 class="pp-title">{{ piece.title }}</h2>
-          <p v-if="piece.disambiguation" class="pp-disambiguation">{{ piece.disambiguation }}</p>
-          <p class="pp-meta">
-            <span class="pp-author">{{ piece.author.name }}</span>
-            <template v-if="piece.dynasty"> · {{ piece.dynasty }}</template>
-            <template v-if="piece.genre"> · {{ piece.genre }}</template>
-            <span v-if="piece.isExcerpt && piece.excerptScope" class="pp-excerpt">节选：{{ piece.excerptScope }}</span>
-          </p>
+          <div class="pp-header-block">
+            <h2 class="pp-title">{{ piece.title }}</h2>
+            <p v-if="piece.disambiguation" class="pp-disambiguation">{{ piece.disambiguation }}</p>
+            <p class="pp-meta">
+              <span class="pp-author">{{ piece.author.name }}</span>
+              <template v-if="piece.dynasty"> · {{ piece.dynasty }}</template>
+              <template v-if="piece.genre"> · {{ piece.genre }}</template>
+              <span v-if="piece.isExcerpt && piece.excerptScope" class="pp-excerpt">节选：{{ piece.excerptScope }}</span>
+            </p>
+          </div>
 
           <div class="pp-block content-block">
             <h3>原文</h3>
@@ -98,7 +113,7 @@ const stateText = computed(() => (state.value === 'loading' ? '正在加载诗�
 
       <div v-else class="pp-state card">
         <p class="pp-state-txt">{{ stateText }}</p>
-        <button v-if="state === 'error'" type="button" class="btn btn-primary pp-retry" @click="load(props.id)">重新加载</button>
+        <button v-if="state === 'error' || state === 'offline'" type="button" class="btn btn-primary pp-retry" @click="load(props.id)">重新加载</button>
       </div>
     </div>
 
@@ -169,6 +184,12 @@ const stateText = computed(() => (state.value === 'loading' ? '正在加载诗�
   padding-bottom: 8px;
 }
 
+.pp-header-block {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
 .pp-title {
   font-size: clamp(24px, 3.6dvh, 30px);
   font-weight: 800;
@@ -177,14 +198,13 @@ const stateText = computed(() => (state.value === 'loading' ? '正在加载诗�
 }
 
 .pp-disambiguation {
-  margin-top: 2px;
   font-size: 12.5px;
   color: var(--ink-faint);
   font-weight: 600;
 }
 
 .pp-meta {
-  margin-top: 4px;
+  margin-top: 2px;
   font-size: 13.5px;
   font-weight: 700;
   color: var(--ink-soft);

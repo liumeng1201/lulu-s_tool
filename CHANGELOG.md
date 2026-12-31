@@ -1,10 +1,19 @@
 # 更新日志（CHANGELOG）
 
 本项目采用双组件版本号：
-- **前端版本**（`app/package.json`）：当前 **v1.5.0**
-- **后端版本**（`server/server.py` 的 `VERSION`，`/api/health` 返回）：当前 **v0.4.0**
+- **前端版本**（`app/package.json`）：当前 **v1.5.1**
+- **后端版本**（`server/server.py` 的 `VERSION`，`/api/health` 返回）：当前 **v0.4.1**
 
 两者独立演进，部署时保持兼容（同一提交的前后端配套发布）。
+
+## 2026-12-31 — 前端 v1.5.1 / 后端 v0.4.1（古诗文审查问题集中修复）
+
+- **前端修复**：
+  - `poetry.ts`：`stageTotals` 读取改为 `readListLS`（原 `readLS` 把整数组传给元素校验函数导致离线缓存恒为空）；`loadHome` 改为 stale-while-revalidate（有缓存先秒开，后台静默校验 ETag/304，替换 `poetry.db` 可自动更新）并改为 `Promise.all` 并发拉取三学段；`loadHome` 失败改用独立的 `scheduleHomeRetry`（不再误调 `syncProgress`）；`401` 鉴权失败不再无限指数退避重试；`setMarked` 复用单次单调时间戳 `Math.max(serverNow(), prev + 1)`；`isStageList` 补 `id` 数值校验；`fetchPiece` 区分 `auth`/`offline`/`error` 状态。
+  - `PoetryStageView.vue`：`scrollMemory` 移至普通 `<script>` 模块级（`<script setup>` 内变量会在每次挂载时重建）且改用 `onBeforeUnmount` 保存（`onUnmounted` 时 DOM ref 已置 `null`），彻底修复返回列表滚动位置丢失；首行 `.grid-scroll` `padding-top` 提至 `10px` 避免 ✓ 角标顶部被裁剪；去除高中副标题中硬编码的 `72`。
+  - `PoetryPieceView.vue`：`prevId`/`nextId` 守卫 `index < 0`；标题/副标题/元信息收拢到 `.pp-header-block` 优化间距；错误态区分鉴权/离线提示。
+- **后端修复**：`PoetryStore` 改为单只读连接 + 独立锁 + `close()`（避免 `ThreadingHTTPServer` 每请求新建连接与未显式关闭）；`/api/poetry/pieces` 改为精确路径匹配（防 `/api/poetry/piecesfoo` 误判 400）；`/api/poetry/piece/{id}` 改为 ASCII 1–9 位数字正则（防 `²` 等 Unicode 数字或超大整数触发 500）。
+- **部署与文档**：`deploy.sh` 改用 `meta.piece_count` 校验而非写死 `207`；清理 `CHANGELOG.md` 重复 `v1.4.2` 标题，补齐 `README.md` 与 `docs/古诗文数据库schema说明.md`；扩充 `test_api.py` 与 `e2e.mjs` 回归用例。
 
 ## 2026-12-31 — 前端 v1.5.0 / 后端 v0.4.0（古诗文背诵模块上线 + 全局子页面导航收口）
 
@@ -15,8 +24,6 @@
 - **全局导航收口**：底部「番茄钟 / 古诗文」只在两个工具的主界面显示，子页面（计时记录、古诗文年级篇目、诗文详情）一律隐藏底栏、仅顶部返回；引入 `history.state` 栈深支持系统返回手势（底栏切换用 `replaceState` 不污染历史；计时专注/结束页弹出时拦截系统返回不误弹底层栈）。
 - **三层页面**：学段列表带总篇数/已背数与底部进度条；年级篇目为 1 行 2 列网格（已背淡绿底 + ✓，同名篇目显示辨识副标题，记忆并恢复列表滚动位置）；诗文详情展示完整标题、作者、原文、译文、作者/出处介绍（正文与译文可选中复制，译文行高放宽适配长段阅读），底部「上一首 / 标记会背 / 下一首」以 flex 常驻不随内容滚动。
 - **部署**：`deploy.sh` 增加 poetry.db 上传、完整性校验、纳入重启判断与 progress 行数不减少校验。测试规模更新：`test_api.py` 90 项、`e2e.mjs` 67 项（含进度跨设备同步）、`responsive.mjs` 60 项。
-
-## 2026-12-30 — 前端 v1.4.2 / 后端 v0.3.1（自定义计时 + 按钮与 − 按钮风格统一）
 
 ## 2026-12-30 — 前端 v1.4.2 / 后端 v0.3.1（自定义计时 + 按钮与 − 按钮风格统一）
 

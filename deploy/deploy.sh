@@ -34,7 +34,7 @@ bash "$ALTARE" run "set -e; \
   test -s $REMOTE/web.new/index.html; test -s $REMOTE/web.new/sw.js; test -d $REMOTE/web.new/assets; \
   ls $REMOTE/web.new/assets | grep -q '\.js$'; \
   test -s $REMOTE/.deploy_tmp/poetry.db; \
-  python3 -c 'import sqlite3; c=sqlite3.connect(\"file:$REMOTE/.deploy_tmp/poetry.db?mode=ro\", uri=True); n=c.execute(\"select count(*) from pieces\").fetchone()[0]; assert n==207, n; print(\"poetry.db ok:\", n, \"pieces\")'; \
+  python3 -c 'import sqlite3; c=sqlite3.connect(\"file:$REMOTE/.deploy_tmp/poetry.db?mode=ro\", uri=True); n=c.execute(\"select count(*) from pieces\").fetchone()[0]; m=int(c.execute(\"select value from meta where key=\\\"piece_count\\\"\").fetchone()[0]); assert n>0 and n==m, (n, m); print(\"poetry.db ok:\", n, \"pieces\")'; \
   rm -rf $REMOTE/web.prev; \
   if [ -d $REMOTE/web ]; then mv $REMOTE/web $REMOTE/web.prev; fi; \
   if mv $REMOTE/web.new $REMOTE/web && [ -f $REMOTE/web/index.html ]; then \

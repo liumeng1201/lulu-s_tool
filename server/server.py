@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""LuLu 番茄钟 后端服务 (v0.4.0)
+"""LuLu 番茄钟 后端服务 (v0.4.1)
 
 零第三方依赖：Python 3.12+ 标准库（http.server + sqlite3）。
 职责：
@@ -42,7 +42,7 @@ DB_PATH = DATA_DIR / "lulu.db"
 POETRY_DB_PATH = Path(os.environ.get("LULU_POETRY_DB", str(ROOT / "poetry.db")))
 HOST = os.environ.get("LULU_HOST", "127.0.0.1")
 PORT = int(os.environ.get("LULU_PORT", "12180"))
-VERSION = "0.4.0"
+VERSION = "0.4.1"
 
 MAX_BODY = 512 * 1024  # 单次请求体上限 512KB
 MAX_OPS = 300  # 单次同步操作数上限
@@ -92,6 +92,7 @@ ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
 CONTENT_LENGTH_RE = re.compile(r"^[0-9]+$")
 # poetry.db 的 piece_key 形如 p001-303b0104（pNNN 为篇序，后缀为篇名+首句哈希；重建库时必须沿用，不得重排）
 POETRY_KEY_RE = re.compile(r"^p\d{3}-[0-9a-f]{8}$")
+PIECE_ID_RE = re.compile(r"^[0-9]{1,9}$")
 # 学段展示顺序（SQLite GROUP BY 返回字典序，必须显式排序）
 STAGE_ORDER = ("小学", "初中", "高中")
 
@@ -511,13 +512,13 @@ STORE: Store | None = None
 # --------------------------------------------------------------------------
 class PoetryStore:
     """poetry.db 只读访问：单文件静态库（journal_mode=delete，无 -wal/-shm），
-    以 immutable 模式打开；部署原子替换后通过文件指纹自动重连（旧 inode 失效的双保险之一，
-    deploy.sh 同时会按需重启后端）。"""
+    以 immutable 模式打开；单连接 + 独立锁（避免 ThreadingHTTPServer 每请求新建/泄漏连接）；
+    部署原子替换后通过文件指纹自动重连（旧 inode 失效的双保险之一，deploy.sh 同时按需重启）。"""
 
     def __init__(self, db_path: Path) -> None:
         self.db_path = db_path
-        self._lock = threading.Lock()  # 保护指纹读取/更新，不复用主库 STORE._lock
-        self._local = threading.local()
+        self._lock = threading.Lock()  # 保护连接与指纹，不复用主库 STORE._lock
+        self._conn_obj: sqlite3.Connection | None = None
         self._fingerprint: tuple | None = None
 
     def _stat_fingerprint(self) -> tuple | None:
@@ -530,27 +531,24 @@ class PoetryStore:
     def _connect(self) -> sqlite3.Connection:
         # immutable=1：库文件绝不原地修改（部署为整文件原子替换），彻底绕开锁与 -shm 写入
         uri = self.db_path.resolve().as_uri() + "?mode=ro&immutable=1"
-        conn = sqlite3.connect(uri, uri=True)
+        conn = sqlite3.connect(uri, uri=True, check_same_thread=False)
         conn.row_factory = sqlite3.Row
         return conn
 
-    def _conn(self) -> sqlite3.Connection:
+    def _conn_locked(self) -> sqlite3.Connection:
         fp = self._stat_fingerprint()
         if fp is None:
             raise HttpError(HTTPStatus.SERVICE_UNAVAILABLE, "poetry database not available")
-        with self._lock:
-            self._fingerprint = fp
-        conn = getattr(self._local, "conn", None)
-        if conn is None or getattr(self._local, "fp", None) != fp:
-            if conn is not None:
+        if self._conn_obj is None or self._fingerprint != fp:
+            if self._conn_obj is not None:
                 try:
-                    conn.close()
+                    self._conn_obj.close()
                 except Exception:
                     pass
-            conn = self._connect()
-            self._local.conn = conn
-            self._local.fp = fp
-        return conn
+                self._conn_obj = None
+            self._conn_obj = self._connect()
+            self._fingerprint = fp
+        return self._conn_obj
 
     def etag_fingerprint(self) -> str:
         """用于内容接口弱 ETag 的库文件指纹；文件缺失时抛 503。"""
@@ -560,7 +558,18 @@ class PoetryStore:
         return "%x-%x-%x" % fp
 
     def _query(self, sql: str, params: tuple = ()) -> list[sqlite3.Row]:
-        return self._conn().execute(sql, params).fetchall()
+        with self._lock:
+            return self._conn_locked().execute(sql, params).fetchall()
+
+    def close(self) -> None:
+        with self._lock:
+            if self._conn_obj is not None:
+                try:
+                    self._conn_obj.close()
+                except Exception:
+                    pass
+                self._conn_obj = None
+                self._fingerprint = None
 
     def list_stages(self) -> list[dict]:
         counts = {r["stage"]: r["total"] for r in self._query(
@@ -915,7 +924,7 @@ class Handler(BaseHTTPRequestHandler):
             store = self._require_store()
             self._send_json({"ok": True, "serverTime": now_ms_of(), "progress": store.list_progress()})
             return
-        if path.startswith("/api/poetry/pieces"):
+        if path == "/api/poetry/pieces":
             self._check_auth()
             if not POETRY_READ_LIMITER.allow(self._client_ip()):
                 raise HttpError(HTTPStatus.TOO_MANY_REQUESTS, "rate limit exceeded")
@@ -933,7 +942,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise HttpError(HTTPStatus.TOO_MANY_REQUESTS, "rate limit exceeded")
             poetry = self._require_poetry()
             tail = path[len("/api/poetry/piece/"):]
-            if not tail.isdigit():
+            if not PIECE_ID_RE.fullmatch(tail):
                 raise HttpError(HTTPStatus.BAD_REQUEST, "piece id must be an integer")
             piece = poetry.get_piece(int(tail))
             if piece is None:
@@ -1169,6 +1178,7 @@ def main() -> None:
     finally:
         srv.server_close()
         STORE.close()
+        POETRY.close()
         logger.info("[lulu] server shut down cleanly")
 
 

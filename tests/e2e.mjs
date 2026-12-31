@@ -415,24 +415,68 @@ try {
   check('poetry mark: button flips to 已会背 immediately (optimistic)', markAfter.includes('已会背'), markAfter)
   await sleep(1200)
   const srvProgress = (await (await fetch(API_BASE + '/api/poetry/progress')).json()).progress
-  const keyFirst = await evalIn(s, `window.__pkey || ''`)
   check('poetry mark synced to server', srvProgress.some((x) => x.marked === true), JSON.stringify(srvProgress).slice(0, 160))
 
-  // 下一首 → 应显示第 2 篇（长歌行），再返回列表验证绿底与计数
+  // 上一首首尾循环：从第 1 篇（江南）回卷到第 75 篇，再下一首回到第 1 篇
+  await evalIn(s, `document.querySelector('[aria-label="上一首"]').click()`)
+  await sleep(600)
+  const wrapTitle = await evalIn(s, `document.querySelector('.pp-title')?.innerText || ''`)
+  check('poetry prev wrap-around: 1st piece -> last piece (75th)', wrapTitle.length > 0 && wrapTitle !== '江南', wrapTitle)
+  await evalIn(s, `document.querySelector('[aria-label="下一首"]').click()`)
+  await sleep(500)
+  const backFirstTitle = await evalIn(s, `document.querySelector('.pp-title')?.innerText || ''`)
+  check('poetry next wrap-around: last piece -> 1st piece (江南)', backFirstTitle === '江南', backFirstTitle)
+
+  // 下一首 → 应显示第 2 篇（长歌行），再系统返回（history.back）验证返回栈与列表滚动恢复
   await evalIn(s, `document.querySelector('[aria-label="下一首"]').click()`)
   await sleep(600)
   const nextTitle = await evalIn(s, `document.querySelector('.pp-title')?.innerText || ''`)
   check('poetry next: navigates to 2nd piece (长歌行)', nextTitle === '长歌行', nextTitle)
   const scrollAfterNav = await evalIn(s, `Math.round(document.querySelector('.piece-scroll').scrollTop)`)
   check('poetry next: reading area scrolled back to top', scrollAfterNav === 0, scrollAfterNav)
-  await evalIn(s, `document.querySelector('.pp-back').click()`)
+  await evalIn(s, `history.back()`)
   await sleep(500)
   const greenInfo = await evalIn(s, `({ green: document.querySelectorAll('.piece-card.done').length, count: document.querySelector('.stage-item, .st-sub')?.innerText || '' })`)
-  check('poetry stage list: marked card shows green bg (1 done)', greenInfo.green === 1, JSON.stringify(greenInfo))
+  check('poetry stage list: history.back() returns & marked card shows green bg (1 done)', greenInfo.green === 1, JSON.stringify(greenInfo))
+
+  // 列表滚动位置记忆：下滑到中途进详情再返回，应恢复滚动位置
+  await evalIn(s, `document.querySelector('.grid-scroll').scrollTop = 320`)
+  await sleep(150)
+  const savedScroll = await evalIn(s, `Math.round(document.querySelector('.grid-scroll').scrollTop)`)
+  await evalIn(s, `document.querySelectorAll('.piece-card')[10].click()`)
+  await sleep(500)
+  await evalIn(s, `document.querySelector('.pp-back').click()`)
+  await sleep(400)
+  const restoredScroll = await evalIn(s, `Math.round(document.querySelector('.grid-scroll').scrollTop)`)
+  check('poetry stage list: scroll position restored after returning from detail',
+    savedScroll > 100 && Math.abs(restoredScroll - savedScroll) < 40, JSON.stringify({ savedScroll, restoredScroll }))
+
   await evalIn(s, `document.querySelector('.st-back').click()`)
   await sleep(400)
   const homeCountAfter = await evalIn(s, `[...document.querySelectorAll('.stage-item .s-count')].map(x => x.innerText.replace(/\\s+/g, ''))`)
   check('poetry home counts update after marking (小学 1/75)', homeCountAfter[0] === '1/75篇', JSON.stringify(homeCountAfter))
+  const cachedStagesOk = await evalIn(s, `(() => { const arr = JSON.parse(localStorage.getItem('lulu.poetry.stages.v1') || '[]'); return Array.isArray(arr) && arr.length === 3 && arr[0].total === 75; })()`)
+  check('poetry cache: stageTotals persisted properly in localStorage', cachedStagesOk)
+
+  // 取消标记：进第 1 篇切换回未背，验证本地与列表计数恢复 0/75
+  await evalIn(s, `document.querySelector('.stage-item').click()`)
+  await sleep(300)
+  await evalIn(s, `document.querySelector('.piece-card').click()`)
+  await sleep(400)
+  await evalIn(s, `document.querySelector('.pp-mark-btn').click()`)
+  await sleep(300)
+  const unmarkTxt = await evalIn(s, `document.querySelector('.pp-mark-btn')?.innerText || ''`)
+  await sleep(800)
+  const srvAfterUnmark = (await (await fetch(API_BASE + '/api/poetry/progress')).json()).progress
+  check('poetry unmark: flips back to 标记会背 and syncs false to server',
+    unmarkTxt.includes('标记会背') && srvAfterUnmark.every((x) => x.marked === false), JSON.stringify({ unmarkTxt, srvAfterUnmark }))
+  // 再标回已会背供后面的跨设备同步断言复用
+  await evalIn(s, `document.querySelector('.pp-mark-btn').click()`)
+  await sleep(1000)
+  await evalIn(s, `document.querySelector('.pp-back').click()`)
+  await sleep(300)
+  await evalIn(s, `document.querySelector('.st-back').click()`)
+  await sleep(300)
 
   // 跨设备进度同步：在设备 B 的全新浏览器上下文打开古诗文，应看到设备 A 刚标记的进度（服务端已同步）
   const { browserContextId: bctx2 } = await send('Target.createBrowserContext')

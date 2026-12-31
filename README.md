@@ -2,7 +2,7 @@
 
 给女儿用的学习工具集合网页 App（原「LuLu 番茄钟」升级为「Lulu工具屋」），以 PWA 网页形式提供接近原生 App 的体验，部署在 Altare 沙箱 `sg-sgp02` 上，公网地址 `https://lulu.altare.bhawk.de5.net`。底部有「番茄钟」与「古诗文」两个工具：番茄钟包含计时首页与独立的计时记录页；古诗文包含背诵进度首页（学段列表+进度条）、篇目网格与全文阅读详情（背诵进度跨设备同步）。
 
-> 版本约定：**前端 v1.5.0**（`app/package.json`）、**后端 v0.4.0**（`server/server.py` 的 `VERSION`，`/api/health` 返回后端版本号）。配套变更与历史见 [`CHANGELOG.md`](CHANGELOG.md)，第一轮 42 项审查问题及逐项修复状态见 [`docs/代码审查报告.md`](docs/代码审查报告.md)，第二轮残留问题与修复见 [`docs/代码审查报告-第二轮.md`](docs/代码审查报告-第二轮.md)，古诗文开发计划见 [`docs/古诗文模块开发计划.md`](docs/古诗文模块开发计划.md)。
+> 版本约定：**前端 v1.5.1**（`app/package.json`）、**后端 v0.4.1**（`server/server.py` 的 `VERSION`，`/api/health` 返回后端版本号）。配套变更与历史见 [`CHANGELOG.md`](CHANGELOG.md)，第一轮 42 项审查问题及逐项修复状态见 [`docs/代码审查报告.md`](docs/代码审查报告.md)，第二轮残留问题与修复见 [`docs/代码审查报告-第二轮.md`](docs/代码审查报告-第二轮.md)，古诗文开发计划见 [`docs/古诗文模块开发计划.md`](docs/古诗文模块开发计划.md)。
 
 ## 功能
 
@@ -14,7 +14,7 @@
 - **计时记录（独立页面）**：番茄钟标题行右侧的「计时记录 ›」按钮进入独立页面（带「‹ 返回番茄钟」返回按钮，功能不变）：今天 / 本周统计卡片、按天分组（跨午夜自动刷新）、全部 / 已完成 / 未完成筛选、计划与实际时长、**补评**（点"补评"按钮或已有评价表情可修改）、删除（二次确认）
 - **底部工具栏与全局导航**：两个紧凑小按钮「番茄钟 / 古诗文」，**只在工具主界面显示**；子页面（计时记录、古诗文年级篇目、诗文详情）隐藏底栏、仅通过顶部返回键返回，并支持浏览器/安卓系统返回手势（`history.state` 栈深）。计时专注中同样自动隐藏底栏
 - **古诗文背诵（学段列表 → 篇目网格 → 全文阅读）**：古诗文首页按学段（小学/初中/高中）列出总篇数、已背篇数与底部进度条；点击进入年级详情，1 行 2 列展示全部篇目（同名自动带首句副标题，已背卡片淡绿底 + ✓）；点篇目进全文详情（完整标题、作者与朝代、原文、译文、作者/出处介绍），底部操作栏固定不随内容滚动（上一首 / 标记会背 / 下一首，学段内循环切换）。背诵进度存服务端 `lulu.db`（`progress` 表，按稳定 `pieceKey` LWW 合并），跨设备同步；离线可标记、联网自动补传
-- **古诗文数据维护（更新只改数据库）**：内容库为 `server/poetry.db`（只读、与运行库 `lulu.db` 分离）。后续篇目有变动时，**只需更新并替换 `server/poetry.db`**（保持已有 `piece_key` 不变），执行 `bash deploy/deploy.sh` 即可自动上传、完整性校验（篇数=207 且可查询）、按需重启后端，前端无需改代码
+- **古诗文数据维护（更新只改数据库）**：内容库为 `server/poetry.db`（只读、与运行库 `lulu.db` 分离）。后续篇目有变动时，**只需更新并替换 `server/poetry.db`**（保持已有 `piece_key` 不变，并同步更新 `meta.piece_count`），执行 `bash deploy/deploy.sh` 即可自动上传、完整性校验（与 `meta.piece_count` 一致且可查询）、按需重启后端，前端无需改代码
 - **跨端与多标签同步**：打开网页即用、无登录；离线可正常计时记录（本机 outbox），联网自动同步；多标签页间计时状态、完成页、outbox 实时同步合并；其他设备的删除通过服务端墓碑集合跨端传播
 - **儿童友好与一屏自适应**：暖色圆润卡片、大按钮、`100dvh` + `clamp()` 分档压缩；番茄钟首页在正常手机/iPad/桌面尺寸**一屏完整显示且不可滑动**（极矮横屏仅在页内兜底滚动），计时记录页为独立滚动页面；PWA 可"添加到主屏幕"全屏运行
 - **PWA 非打断更新**：检测到新版本时不强制刷新正在计时的页面，而是弹出「✨ 有新版本啦，点这里更新」浮动按钮，由用户点击后再更新；点击立即变「正在更新…」，直接对等待中的新 SW 发 `SKIP_WAITING` 并在激活切换或 2 秒兜底后刷新（`updateViaCache: 'none'` 绕过浏览器对 `sw.js` 的 HTTP 缓存）
@@ -28,7 +28,7 @@ CHANGELOG.md                     更新日志（双组件版本说明）
 docs/需求分析与技术选型报告.md   需求拆解 + 技术选型调研
 docs/代码审查报告.md             42 项审查发现、A1–A4 复现证据与逐项修复状态
 docs/screenshots/                实测截图
-server/server.py                 后端 v0.4.0（Python 3.12 标准库 + sqlite3 WAL，零第三方依赖）
+server/server.py                 后端 v0.4.1（Python 3.12 标准库 + sqlite3 WAL，零第三方依赖）
 server/poetry.db                 古诗文只读内容库（207 篇：小学75/初中60/高中72；更新只需替换此文件后重新部署）
 server/run.sh                    进程看护循环（异常退出自动拉起，正常停止不重启）
 server/start.sh / stop.sh        启停脚本（pidfile + /proc cmdline 校验、等待健康检查、SIGTERM 优雅停机）
@@ -43,10 +43,10 @@ deploy/deploy.sh                 一键部署：上传临时目录 → 校验完
 deploy/bootstrap.sh              服务器幂等自举（nginx 补丁 + nginx -t 后 reload + 启动恢复链登记 + 启动服务）
 deploy/patch_nginx.py            往 /etc/nginx/conf.d/altare-dispatch.conf 登记 lulu 分发（幂等、自动备份、自身不 reload）
 deploy/make_icons.ps1            用 PowerShell GDI+ 重新生成图标
-tests/test_api.py                后端自测（58 项；自动在临时目录 + 随机空闲端口启动多个隔离实例）
+tests/test_api.py                后端自测（93 项；自动在临时目录 + 随机空闲端口启动多个隔离实例）
 tests/test_format.mjs            前端格式化/跨夏令时日期标签单测（6 项；需 node --experimental-strip-types）
-tests/e2e.mjs                    真实浏览器 E2E（58 项；默认自启隔离后端，不碰正式数据）
-tests/responsive.mjs             多尺寸/动态视口/横屏/大字体一屏自适应走查（58 项；默认自启隔离后端）
+tests/e2e.mjs                    真实浏览器 E2E（72 项；默认自启隔离后端，不碰正式数据）
+tests/responsive.mjs             多尺寸/动态视口/横屏/大字体一屏自适应走查（60 项；默认自启隔离后端）
 ```
 
 ## 服务器布局（/opt/lulu）与配置
@@ -75,8 +75,9 @@ tests/responsive.mjs             多尺寸/动态视口/横屏/大字体一屏�
 | `LULU_DATA` / `LULU_BACKUP` / `LULU_WEB` | `server/data`、`server/backup`、`web/`（本地）；`/opt/lulu/...`（run.sh） | 数据、备份、静态资源目录 |
 | `LULU_LOG_FILE` | `DATA_DIR/lulu.log` | 应用日志路径（自动大小轮转 5MB×3） |
 | `LULU_POETRY_DB` | `server/poetry.db` | 古诗文只读内容库路径（测试隔离或自定义位置用） |
-| `LULU_API_KEY` | 空（不启用） | 非空时 `/api/sync` 与 `GET /api/sessions` 要求请求头 `X-Lulu-Key` 匹配；`/api/health` 始终公开 |
-| `LULU_RATE_LIMIT_PER_MIN` | `180` | 单 IP 每分钟 `/api/sync` 上限，超限 429（IP 取 `CF-Connecting-IP` / `X-Real-IP` / 对端 IP，不信任可伪造的 `X-Forwarded-For`） |
+| `LULU_API_KEY` | 空（不启用） | 非空时 `/api/sync`、`GET /api/sessions` 及全部 `/api/poetry/*` 接口要求请求头 `X-Lulu-Key` 匹配；`/api/health` 始终公开 |
+| `LULU_RATE_LIMIT_PER_MIN` | `180` | 单 IP 每分钟 `/api/sync` 与 `/api/poetry/progress` 上限，超限 429（IP 取 `CF-Connecting-IP` / `X-Real-IP` / 对端 IP，不信任可伪造的 `X-Forwarded-For`） |
+| `LULU_RATE_LIMIT_POETRY_PER_MIN` | `240` | 单 IP 每分钟古诗文只读内容接口（`stages`/`pieces`/`piece/{id}`）上限，超限 429 |
 | `LULU_TEST_MODE` | 关闭 | 仅 `=1` 时开放测试专用 `/api/test-reset`、`/api/test-boom`（正式环境严禁开启） |
 
 ### 公网链路与无登录安全模型（重要，诚实说明）
@@ -95,7 +96,7 @@ tests/responsive.mjs             多尺寸/动态视口/横屏/大字体一屏�
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET | `/api/health` | `{ok, service:"lulu", version:"0.4.0", time}`（公开，供看护与探活） |
+| GET | `/api/health` | `{ok, service:"lulu", version:"0.4.1", time}`（公开，供看护与探活） |
 | GET | `/api/sessions` | `{ok, sessions:[...]}`，按 `startedAt DESC, endedAt DESC, seq DESC`，最多 10000 条（受 `LULU_API_KEY` 保护，若启用） |
 | POST | `/api/sync` | 要求 `Content-Type: application/json`。请求 `{ops:[{op:"upsert",data:Session}\|{op:"delete",id,deletedAt}]}`；返回 `{ok, serverTime, result:{applied,deleted,skipped,...}, sessions, deletedIds}`（`deletedIds` 为最近墓碑 id，供客户端移除已被其他设备删除的本地缓存） |
 | GET | `/api/poetry/stages` | 学段列表与总篇数（按 小学→初中→高中 排序）；弱 ETag/304；只读库 `server/poetry.db`（`LULU_POETRY_DB` 可覆盖） |
@@ -181,3 +182,4 @@ bash "$ALT" run "curl -fsS -H 'X-Forwarded-Host: lulu.altare.bhawk.de5.net' http
   3. 手机系统键盘弹出/输入法切换时的显示（本 App 无文本输入框，仅历史补评点击按钮，无键盘遮挡场景）。
   4. 若使用了 Cloudflare 区域级"浏览器缓存 TTL"把 `sw.js` 覆盖为 `max-age=14400`：源站已对 `sw.js` 返回 `Cache-Control: no-cache`；如边缘仍改写浏览器缓存时间，可在 Cloudflare 控制台「Rules → Cache Rules」为 `lulu.altare.bhawk.de5.net/sw.js` 加一条 `Bypass cache` 规则，让 Service Worker 脚本更新更即时（前端已有 30 分钟定时与回前台主动 `registration.update()` 兜底）。
   5. **后台/锁屏到点提醒**：开始计时时会请求系统通知权限（仅首次、需用户同意）。切到其它应用或锁屏后，页面定时器会被浏览器节流；本 App 已用"精确到点定时器 + 回前台/获得焦点立即补判 + 隐藏态系统通知"三重兜底。请真机确认：切后台超过计时时长后，回到页面是否立即显示完成页；授权通知后隐藏态到点是否弹出系统通知。若系统彻底杀死页面（非后台），则仍无法提醒（需二期 Web Push）。
+  6. **古诗文背诵与跨端同步**：在安卓与 iPad 真机上分别标记/取消标记已背篇目，确认另一端刷新/切回前台后进度一致；打开长古文（如含 1,000+ 字单段译文的篇目）确认滚动流畅、底部操作栏与安全区无遮挡、系统返回手势可从详情 → 篇目列表 → 首页逐级返回。

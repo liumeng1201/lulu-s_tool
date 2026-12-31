@@ -1,5 +1,10 @@
+<script lang="ts">
+// 必须放在普通 <script>（模块级）：<script setup> 内变量会在每次重新挂载时重建，无法保留滚动位置
+const scrollMemory = new Map<string, number>()
+</script>
+
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { ensureStageList, isMarked, markedCountOf, stageLists, stageState, type PoetryPieceBrief } from '../lib/poetry'
 
 const props = defineProps<{ stage: string }>()
@@ -8,7 +13,7 @@ const emit = defineEmits<{ (e: 'open-piece', id: number): void; (e: 'back'): voi
 const STAGE_SUBTITLE: Record<string, string> = {
   小学: '1~6 年级',
   初中: '7~9 年级',
-  高中: '课标必背 72 篇',
+  高中: '课标必背',
 }
 
 const pieces = computed<PoetryPieceBrief[]>(() => stageLists.value[props.stage] ?? [])
@@ -23,7 +28,6 @@ function subtitleOf(p: PoetryPieceBrief): string {
 
 // 列表滚动位置记忆：从详情页返回时恢复到离开前的位置
 const scrollEl = ref<HTMLElement | null>(null)
-const scrollMemory = new Map<string, number>()
 
 onMounted(async () => {
   if (!(await ensureStageList(props.stage))) return
@@ -35,7 +39,7 @@ onMounted(async () => {
   }
 })
 
-onUnmounted(() => {
+onBeforeUnmount(() => {
   if (scrollEl.value) scrollMemory.set(props.stage, scrollEl.value.scrollTop)
 })
 
@@ -148,7 +152,8 @@ const stateText = computed(() => {
   -webkit-overflow-scrolling: touch;
   overscroll-behavior: contain;
   margin: 0 -6px;
-  padding: 2px 6px 8px;
+  /* 顶部留出 ≥8px 空间，避免首行卡片的 ✓ 角标（top: -6px）被 overflow-y 裁剪 */
+  padding: 10px 6px 8px;
 }
 
 .grid {

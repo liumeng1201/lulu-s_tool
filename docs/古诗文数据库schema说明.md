@@ -88,5 +88,5 @@ SELECT title, disambiguation, author, first_line FROM v_pieces WHERE disambiguat
 ## 迁移到 Lulu工具屋「古诗文」模块的建议
 
 - 直接读 `v_pieces` 即可获得展示所需的全部字段（篇名、作者、朝代、原文、译文、辨识副标题、来源 URL）；如只做离线朗读/背诵，可将 `gushiwen.db` 随应用打包或转为 JS/JSON 静态数据。
-- 学习进度、背诵状态、收藏等业务数据建议另建用户表，通过 `piece_id` 关联，不要改动本库核心表。
+- 学习进度、背诵状态、收藏等业务数据建议另建用户表，不要改动本库核心表。**本项目已采用 `piece_key`（而非易漂移的自增 `id`）关联主库 `progress` 表**；日后重建或增删 `poetry.db` 篇目时，**必须沿用已有篇目的 `piece_key`（不要重排 `pNNN` 前缀）**，并同步更新 `meta.piece_count`。
 - 同名篇目展示时请一并显示 `disambiguation`（首句），避免《凉州词》《绝句》《己亥杂诗》等混淆。

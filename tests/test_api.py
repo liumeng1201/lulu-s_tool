@@ -453,7 +453,10 @@ def main():
         pc_etag = r[2].get("ETag") or r[2].get("etag")
         check("poetry piece 304 via If-None-Match", a.call("GET", "/api/poetry/piece/1", headers={"If-None-Match": pc_etag})[0] == 304)
         check("piece non-integer id -> 400", a.call("GET", "/api/poetry/piece/abc")[0] == 400)
+        check("piece unicode digit id -> 400 (no 500)", a.call("GET", "/api/poetry/piece/" + urllib.parse.quote("²"))[0] == 400)
+        check("piece huge integer id -> 400 (no overflow 500)", a.call("GET", "/api/poetry/piece/" + ("9" * 30))[0] == 400)
         check("piece unknown id -> 404", a.call("GET", "/api/poetry/piece/9999")[0] == 404)
+        check("pieces prefix typo -> 404 (exact route match)", a.call("GET", "/api/poetry/piecesfoo")[0] == 404)
         check("unknown poetry GET -> 404", a.call("GET", "/api/poetry/unknown")[0] == 404)
         check("unknown poetry POST -> 404", a.call("POST", "/api/poetry/nope", {"items": []})[0] == 404)
 
