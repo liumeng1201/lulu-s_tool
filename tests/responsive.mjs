@@ -183,6 +183,17 @@ async function setViewport(s, w, h, mobile) {
   await send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 2, mobile }, s)
 }
 
+/** 无头浏览器下 100dvh 在 CDP 视口切换后偶发不重算（环境怪癖，真机无此问题）：校验 .app 实际高度并重试 */
+async function setViewportStable(s, w, h, mobile) {
+  for (let i = 0; i < 5; i++) {
+    await setViewport(s, w, h, mobile)
+    await sleep(250)
+    const appH = await evalIn(s, `Math.round(document.querySelector('.app')?.getBoundingClientRect().height || 0)`)
+    if (Math.abs(appH - h) <= 2) return true
+  }
+  return false
+}
+
 const MEASURE = `(() => {
   const nav = document.querySelector('.nav');
   const navTop = nav ? nav.getBoundingClientRect().top : window.innerHeight;
@@ -293,13 +304,13 @@ try {
   try {
     await connect()
     const { targetId } = await send('Target.createTarget', { url: 'about:blank' })
-    const { sessionId: s } = await send('Target.attachToTarget', { targetId, flatten: true })
+    let { sessionId: s } = await send('Target.attachToTarget', { targetId, flatten: true })
     await send('Page.enable', {}, s)
     await send('Runtime.enable', {}, s)
     await send('Emulation.setTouchEmulationEnabled', { enabled: true }, s)
 
     for (const sz of SIZES) {
-      await setViewport(s, sz.w, sz.h, sz.w < 700)
+      await setViewportStable(s, sz.w, sz.h, sz.w < 700)
       await send('Page.navigate', { url: BASE + '/' }, s)
       await sleep(1100)
       await waitFor(async () => (await evalIn(s, `document.body.innerText`)).includes('快速开始'), 6000)
@@ -343,8 +354,18 @@ try {
       await evalIn(s, `localStorage.setItem('lulu.active.v1', 'null')`)
     }
 
+    // 说明：同一标签页经历 mobile:false 的横屏/宽屏模拟后，后续 CDP 覆盖下 vh/dvh 不再重算（无头浏览器怪癖，已最小复现确认）。
+    // 动态视口测试改用全新标签页，避免受前面尺寸循环遗留的 emulation 状态影响。
+    await evalIn(s, `localStorage.setItem('lulu.active.v1', 'null')`)
+    const freshT = await send('Target.createTarget', { url: 'about:blank' })
+    const freshS = (await send('Target.attachToTarget', { targetId: freshT.targetId, flatten: true })).sessionId
+    await send('Page.enable', {}, freshS)
+    await send('Runtime.enable', {}, freshS)
+    await send('Emulation.setTouchEmulationEnabled', { enabled: true }, freshS)
+    s = freshS
+    await setViewportStable(s, 390, 844, true)
     // ================= 动态视口变化（不刷新页面，模拟浏览器地址栏展开/收起与横竖屏切换）=================
-    await setViewport(s, 390, 844, true)
+    await setViewportStable(s, 390, 844, true)
     await send('Page.navigate', { url: BASE + '/' }, s)
     await sleep(1100)
     await waitFor(async () => (await evalIn(s, `document.body.innerText`)).includes('快速开始'), 6000)
@@ -352,30 +373,30 @@ try {
     // 不刷新，连续改高度：844（收起地址栏）→ 640（展开地址栏+工具栏）→ 680 → 844
     const heights = [640, 680, 844]
     for (const hh of heights) {
-      await setViewport(s, 390, hh, true)
+      await setViewportStable(s, 390, hh, true)
       await sleep(350)
       const m = await evalIn(s, MEASURE)
       check(`dynamic(no-reload) home 390x${hh} fits`, fits(m), JSON.stringify(m))
     }
     // 动态横屏（390×844 → 844×390）：兜底可滚动且不横向溢出
-    await setViewport(s, 844, 390, true)
+    await setViewportStable(s, 844, 390, true)
     await sleep(350)
     await checkFallbackReachable(s, 'dynamic(no-reload) rotate home 844x390', await evalIn(s, MEASURE))
 
     // 切回竖屏并开始计时，动态改高度
-    await setViewport(s, 390, 680, true)
+    await setViewportStable(s, 390, 680, true)
     await sleep(300)
     await evalIn(s, `document.querySelector('button[aria-label="开始 25 分钟计时"]').click()`)
     await sleep(500)
     for (const hh of [640, 844]) {
-      await setViewport(s, 390, hh, true)
+      await setViewportStable(s, 390, hh, true)
       await sleep(350)
       const m = await evalIn(s, MEASURE)
       check(`dynamic(no-reload) timer 390x${hh} fits`, fits(m), JSON.stringify(m))
     }
 
     // 大字体（根字号放大 1.2 倍）：横向不溢出，按钮不被裁切（矮屏走兜底滚动，常规屏必须放得下或正常）
-    await setViewport(s, 390, 844, true)
+    await setViewportStable(s, 390, 844, true)
     await evalIn(s, `document.documentElement.style.fontSize = '19.2px'`)
     await sleep(350)
     const bigFont = await evalIn(s, MEASURE)
@@ -383,20 +404,20 @@ try {
     await evalIn(s, `document.documentElement.style.fontSize = ''`)
 
     // 结束页动态视口（不刷新）：390x844 -> 640 -> 844 均一屏放下
-    await setViewport(s, 390, 844, true)
+    await setViewportStable(s, 390, 844, true)
     await sleep(200)
     await evalIn(s, SHOW_DONE)
     await sleep(650)
     for (const hh of [640, 844]) {
-      await setViewport(s, 390, hh, true)
+      await setViewportStable(s, 390, hh, true)
       await sleep(350)
       const dm = await evalIn(s, MEASURE_DONE)
       check(`dynamic(no-reload) done 390x${hh} fits`, fitsDone(dm), JSON.stringify(dm))
     }
-    await setViewport(s, 844, 390, true)
+    await setViewportStable(s, 844, 390, true)
     await sleep(350)
     await checkDoneFallback(s, 'dynamic(no-reload) rotate done 844x390', await evalIn(s, MEASURE_DONE))
-    await setViewport(s, 390, 844, true)
+    await setViewportStable(s, 390, 844, true)
     await sleep(250)
     await evalIn(s, `document.documentElement.style.fontSize = '19.2px'`)
     await sleep(300)
@@ -408,7 +429,7 @@ try {
 
     await evalIn(s, `localStorage.setItem('lulu.active.v1', 'null'); window.dispatchEvent(new StorageEvent('storage', { key: 'lulu.active.v1' }));`)
     await sleep(300)
-    await setViewport(s, 390, 844, true)
+    await setViewportStable(s, 390, 844, true)
     await sleep(300)
     // 底部导航：两个紧凑按钮，占用高度明显小于旧版（64px 内）
     const navInfo = await evalIn(s, `(() => {
@@ -430,12 +451,12 @@ try {
 
     // 番茄钟首页：保持一屏不可滑动（390x844 及 640 高度都不产生滚动）
     for (const hh of [844, 640]) {
-      await setViewport(s, 390, hh, true)
+      await setViewportStable(s, 390, hh, true)
       await sleep(300)
       const hm = await evalIn(s, MEASURE)
       check(`pomodoro home 390x${hh}: one screen, no scroll`, hm.pageKind === 'home' && fits(hm), JSON.stringify(hm))
     }
-    await setViewport(s, 390, 844, true)
+    await setViewportStable(s, 390, 844, true)
     await sleep(200)
 
     // 计时记录：独立页面，单一滚动容器且不嵌套；可返回番茄钟
@@ -455,7 +476,7 @@ try {
         histOverflowY: h ? getComputedStyle(h).overflowY : '',
         hHeight: h ? Math.round(h.getBoundingClientRect().height) : 0,
         innerH: window.innerHeight,
-        navVisible: !!nav && nav.getBoundingClientRect().bottom <= window.innerHeight + 1,
+        navHidden: !nav,
         backH: back ? Math.round(back.getBoundingClientRect().height) : 0,
         firstBottom: first ? Math.round(first.getBoundingClientRect().bottom) : 0,
         navTop: Math.round(navTop),
@@ -463,9 +484,9 @@ try {
         w: window.innerWidth
       };
     })()`)
-    check('history page: standalone single scroll container, back button & compact nav visible',
+    check('history page: standalone single scroll container, back button, bottom nav hidden',
       histInfo.hasHist && !histInfo.hasHome && histInfo.mainOverflowY === 'hidden' && histInfo.histOverflowY === 'auto' &&
-      histInfo.hHeight <= histInfo.innerH + 1 && histInfo.navVisible && histInfo.backH >= 34 &&
+      histInfo.hHeight <= histInfo.innerH + 1 && histInfo.navHidden && histInfo.backH >= 34 &&
       histInfo.scrollW <= histInfo.w + 1 && (histInfo.firstBottom === 0 || histInfo.firstBottom <= histInfo.navTop + 1),
       JSON.stringify(histInfo))
     await evalIn(s, `document.querySelector('.h-back').click()`)
@@ -473,27 +494,90 @@ try {
     const backHome = await evalIn(s, `!!document.querySelector('.page.home') && !document.querySelector('.page.history')`)
     check('history page: 返回番茄钟 button returns to one-screen home', backHome)
 
-    // 古诗文占位页：一屏居中，不横向溢出；底栏可切回番茄钟
-    await evalIn(s, `(() => { const b=[...document.querySelectorAll('.nav-item')].find(x=>x.innerText.includes('古诗文')); b.click(); })()`)
-    await sleep(450)
-    const poetry = await evalIn(s, `(() => {
-      const p = document.querySelector('.page.poetry');
+    // 古诗文首页：学段列表（3 item + 进度条）不横向溢出；底栏当前为古诗文
+    for (let i = 0; i < 3; i++) {
+      await evalIn(s, `(() => { const b=[...document.querySelectorAll('.nav-item')].find(x=>x.innerText.includes('古诗文')); if (b) b.click(); })()`)
+      try {
+        await waitFor(async () => (document.querySelector('.nav-item.on')?.innerText || '').includes('古诗文'), 3000)
+        break
+      } catch { await sleep(300) }
+    }
+    const poetryHome = await evalIn(s, `(() => {
+      const items = [...document.querySelectorAll('.stage-item')];
       return {
-        hasPage: !!p,
-        txt: (p && p.textContent) || '',
-        scrollH: p ? p.scrollHeight : 0,
-        clientH: p ? p.clientHeight : 0,
+        items: items.length,
+        bars: document.querySelectorAll('.s-bar').length,
+        overall: !!document.querySelector('.p-overall'),
         scrollW: document.documentElement.scrollWidth,
         w: window.innerWidth,
         on: document.querySelector('.nav-item.on')?.innerText || ''
       };
     })()`)
-    check('poetry placeholder: one screen centered, nav active state correct',
-      poetry.hasPage && poetry.txt.includes('古诗文') && poetry.txt.includes('准备中') && poetry.scrollH <= poetry.clientH + 1 &&
-      poetry.scrollW <= poetry.w + 1 && poetry.on.includes('古诗文'),
-      JSON.stringify(poetry).slice(0, 220))
+    check('poetry home: 3 stage items with progress bars, no horizontal overflow',
+      poetryHome.items === 3 && poetryHome.bars === 3 && poetryHome.overall && poetryHome.scrollW <= poetryHome.w + 1 && poetryHome.on.includes('古诗文'),
+      JSON.stringify(poetryHome))
+    await shot(s, 'poetry-home')
+
+    // 年级详情页：2 列网格、卡片不横向溢出、单滚动容器在页内
+    await evalIn(s, `document.querySelector('.stage-item').click()`)
+    await sleep(600)
+    try {
+      await waitFor(async () => (await evalIn(s, `document.querySelectorAll('.piece-card').length`)) === 75, 8000)
+    } catch { /* checked below */ }
+    const stagePage = await evalIn(s, `(() => {
+      const gs = document.querySelector('.grid-scroll');
+      return {
+        cards: document.querySelectorAll('.piece-card').length,
+        cols: getComputedStyle(document.querySelector('.grid')).gridTemplateColumns.split(' ').length,
+        gsOverflowY: gs ? getComputedStyle(gs).overflowY : '',
+        gsScrollH: gs ? gs.scrollHeight : 0,
+        gsClientH: gs ? gs.clientHeight : 0,
+        scrollW: document.documentElement.scrollWidth,
+        w: window.innerWidth,
+        cardMinOk: [...document.querySelectorAll('.piece-card')].every(c => c.getBoundingClientRect().left >= -1)
+      };
+    })()`)
+    check('poetry stage page: 2-col grid scrollable in-page, no horizontal overflow',
+      stagePage.cards === 75 && stagePage.cols === 2 && stagePage.gsOverflowY === 'auto' && stagePage.gsScrollH > stagePage.gsClientH &&
+      stagePage.scrollW <= stagePage.w + 1 && stagePage.cardMinOk, JSON.stringify(stagePage))
+    await shot(s, 'poetry-stage')
+
+    // 诗文详情页：flex 阅读 + 固定底部操作栏（不随内容滚动、不被裁切）；长文在内部滚动
+    await evalIn(s, `document.querySelector('.piece-card').click()`)
+    await sleep(700)
+    try {
+      await waitFor(async () => (await evalIn(s, `!!document.querySelector('.pp-content')`)), 8000)
+    } catch { /* checked below */ }
+    const piecePage = await evalIn(s, `(() => {
+      const sc = document.querySelector('.piece-scroll');
+      const actions = document.querySelector('.pp-actions');
+      const ar = actions ? actions.getBoundingClientRect() : null;
+      return {
+        hasReader: !!document.querySelector('.pp-content') && !!document.querySelector('.pp-translation') && !!document.querySelector('.pp-bio'),
+        scOverflowY: sc ? getComputedStyle(sc).overflowY : '',
+        scScrollH: sc ? sc.scrollHeight : 0,
+        scClientH: sc ? sc.clientHeight : 0,
+        actionsFixed: ar ? (ar.bottom <= window.innerHeight + 1 && ar.top < window.innerHeight) : false,
+        actionsH: ar ? Math.round(ar.height) : 0,
+        scrollW: document.documentElement.scrollWidth,
+        w: window.innerWidth,
+        selectable: sc ? getComputedStyle(document.querySelector('.pp-content')).userSelect : ''
+      };
+    })()`)
+    check('poetry piece page: reader scrolls internally, action bar pinned at bottom, no overflow',
+      piecePage.hasReader && piecePage.scOverflowY === 'auto' && piecePage.scScrollH > piecePage.scClientH &&
+      piecePage.actionsFixed && piecePage.actionsH >= 56 && piecePage.actionsH <= 90 &&
+      piecePage.scrollW <= piecePage.w + 1 && (piecePage.selectable === 'text' || piecePage.selectable === 'auto'),
+      JSON.stringify(piecePage))
+    await shot(s, 'poetry-piece')
+
+    // 返回年级列表（滚动位置记忆）→ 返回古诗文首页 → 底栏切回番茄钟
+    await evalIn(s, `document.querySelector('.pp-back').click()`)
+    await sleep(400)
+    await evalIn(s, `document.querySelector('.st-back').click()`)
+    await sleep(400)
     await evalIn(s, `(() => { const b=[...document.querySelectorAll('.nav-item')].find(x=>x.innerText.includes('番茄钟')); b.click(); })()`)
-    await sleep(450)
+    await sleep(400)
     const backPomo = await evalIn(s, `!!document.querySelector('.page.home') && !!document.querySelector('.presets')`)
     check('bottom nav: switching back to 番茄钟 shows one-screen timer home', backPomo)
   } finally {

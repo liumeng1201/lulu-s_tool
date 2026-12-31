@@ -4,6 +4,20 @@ import { uid } from './id'
 import { pickEncouragement } from './encourage'
 import { playChime, unlockAudio, vibrate } from './sound'
 import { startOfDay, startOfWeek } from './format'
+import {
+  adjustClockOffset,
+  authHeaders,
+  DEVICE,
+  isRecord,
+  isValidId,
+  readListLS,
+  readLS,
+  serverNow,
+  writeLS,
+} from './local'
+
+// 公共工具已抽至 lib/local.ts（readLS/readListLS/writeLS/storageError/serverNow 等），此处转出口保持既有引用兼容
+export { storageError, serverNow } from './local'
 
 const KEY = {
   sessions: 'lulu.sessions.v1',
@@ -13,51 +27,6 @@ const KEY = {
   prefs: 'lulu.prefs.v1',
   custom: 'lulu.customMin.v1',
   zen: 'lulu.zenMode.v1',
-}
-
-export const storageError = ref(false)
-
-function readLS<T>(key: string, fallback: T, isValid?: (v: unknown) => boolean): T {
-  try {
-    const raw = localStorage.getItem(key)
-    if (!raw) return fallback
-    const parsed = JSON.parse(raw) as unknown
-    if (isValid && !isValid(parsed)) return fallback
-    return parsed as T
-  } catch {
-    return fallback
-  }
-}
-
-/** 列表型存储逐元素过滤：混入个别坏元素时只丢坏元素、保留好元素，避免"全有或全无"连坐丢数据 */
-function readListLS<T>(key: string, itemValid: (v: unknown) => boolean): T[] {
-  try {
-    const raw = localStorage.getItem(key)
-    if (!raw) return []
-    const parsed = JSON.parse(raw) as unknown
-    if (!Array.isArray(parsed)) return []
-    return parsed.filter(itemValid) as T[]
-  } catch {
-    return []
-  }
-}
-
-function writeLS(key: string, val: unknown): void {
-  try {
-    localStorage.setItem(key, JSON.stringify(val))
-    if (storageError.value) storageError.value = false
-  } catch {
-    // 存储满/隐私模式：内存态仍可用，但明确提示用户
-    storageError.value = true
-  }
-}
-
-function isRecord(v: unknown): v is Record<string, unknown> {
-  return typeof v === 'object' && v !== null
-}
-
-function isValidId(v: unknown): v is string {
-  return typeof v === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(v)
 }
 
 function isSession(v: unknown): v is Session {
@@ -111,18 +80,6 @@ function isPendingDone(v: unknown): v is PendingDone | null {
     typeof v.encouragement === 'string'
   )
 }
-
-function detectDevice(): string {
-  const ua = navigator.userAgent || ''
-  if (/iPad/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1)) return 'iPad'
-  if (/iPhone/.test(ua)) return 'iPhone'
-  if (/Android/.test(ua)) return 'Android'
-  if (/Windows/.test(ua)) return 'Windows'
-  if (/Macintosh/.test(ua)) return 'Mac'
-  return 'Web'
-}
-
-const DEVICE = detectDevice()
 
 /** 本地会话缓存上限（超出只保留最近 N 条，防 localStorage 配额撑满） */
 const MAX_LOCAL_SESSIONS = 2000
@@ -206,21 +163,7 @@ let syncing = false
 let channel: BroadcastChannel | null = null
 let retryTimer: number | undefined
 let retryDelay = MIN_RETRY_MS
-/** 服务端与本地时钟的偏移（serverTime - Date.now()），用于生成更接近服务端认可的 updatedAt */
-let clockOffset = 0
-
-export function serverNow(): number {
-  return Date.now() + clockOffset
-}
-
-function getApiKey(): string {
-  try {
-    const v = localStorage.getItem('lulu.apiKey') || (import.meta.env.VITE_LULU_API_KEY as string | undefined) || ''
-    return v.trim()
-  } catch {
-    return ''
-  }
-}
+// 时钟偏移与 API Key 逻辑已抽至 lib/local.ts（serverNow / adjustClockOffset / authHeaders）
 
 function scheduleRetry(): void {
   if (retryTimer !== undefined) return
@@ -277,9 +220,7 @@ async function doSync(): Promise<void> {
   const ctrl = new AbortController()
   const timeoutId = window.setTimeout(() => ctrl.abort(), SYNC_TIMEOUT_MS)
   try {
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' }
-    const key = getApiKey()
-    if (key) headers['X-Lulu-Key'] = key
+    const headers = authHeaders()
     const res = await fetch('/api/sync', {
       method: 'POST',
       headers,
@@ -294,10 +235,7 @@ async function doSync(): Promise<void> {
       deletedIds?: string[]
     }
     if (!data || !data.ok || !Array.isArray(data.sessions)) throw new Error('bad response')
-    if (typeof data.serverTime === 'number' && Number.isFinite(data.serverTime)) {
-      const off = data.serverTime - Date.now()
-      if (Math.abs(off) < 24 * 3600 * 1000) clockOffset = off
-    }
+    if (typeof data.serverTime === 'number') adjustClockOffset(data.serverTime)
     // 合并而非直接替换：即使服务端有分页/截断，也不丢本地已缓存的历史；
     // 同时依据服务端墓碑集合剔除在其它设备上被删除的记录，保证删除能跨端传播。
     serverSessions.value = mergeServerSessions(

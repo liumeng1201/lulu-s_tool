@@ -366,17 +366,91 @@ try {
   await evalIn(s, `document.querySelector('.hist-link').click()`)
   await sleep(400)
   const histEntry = await evalIn(s, `({ hasHist: !!document.querySelector('.page.history') && !!document.querySelector('.h-stats'), hasPresets: !!document.querySelector('.presets'), hasBack: !!document.querySelector('.h-back'), nav: !!document.querySelector('.nav') })`)
-  check('history page: standalone page with back button and bottom nav', histEntry.hasHist && !histEntry.hasPresets && histEntry.hasBack && histEntry.nav, JSON.stringify(histEntry))
+  check('history page: standalone page with back button, bottom nav hidden (sub-page)', histEntry.hasHist && !histEntry.hasPresets && histEntry.hasBack && !histEntry.nav, JSON.stringify(histEntry))
   await evalIn(s, `document.querySelector('.h-back').click()`)
   await sleep(400)
   const backOk = await evalIn(s, `!!document.querySelector('.page.home') && !document.querySelector('.page.history')`)
   check('history page: back button returns to pomodoro timer page', backOk)
-  // 古诗文占位页 + 底栏切回番茄钟
+  // 古诗文模块：学段列表（真实数据 207 篇）+ 年级详情 + 诗文详情 + 标记同步
   await evalIn(s, `(() => { const b=[...document.querySelectorAll('.nav-item')].find(x=>x.innerText.includes('古诗文')); b.click(); })()`)
+  await sleep(300)
+  try {
+    await waitFor(async () => {
+      const t = await textOf(s)
+      return t.includes('小学') && t.includes('初中') && t.includes('高中') && t.includes('已背')
+    }, 10000)
+  } catch { /* checked below */ }
+  const poetryHome = await evalIn(s, `({ items: [...document.querySelectorAll('.stage-item')].map(b => b.innerText.replace(/\\s+/g, ' ')), overall: !!document.querySelector('.p-overall'), on: document.querySelector('.nav-item.on')?.innerText || '', hasTimer: !!document.querySelector('.presets') })`)
+  check('poetry home: 3 stage items with totals 75/60/72 and overall progress',
+    poetryHome.items.length === 3 && poetryHome.items[0].includes('75') && poetryHome.items[1].includes('60') && poetryHome.items[2].includes('72') &&
+    poetryHome.overall && poetryHome.on.includes('古诗文') && !poetryHome.hasTimer, JSON.stringify(poetryHome))
+  await shot(s, '01b-poetry-home')
+
+  // 年级详情页（小学）：1 行 2 列网格，75 张卡片，底部导航隐藏
+  await evalIn(s, `document.querySelector('.stage-item').click()`)
+  await sleep(500)
+  try {
+    await waitFor(async () => (await evalIn(s, `document.querySelectorAll('.piece-card').length`)) === 75, 8000)
+  } catch { /* checked below */ }
+  const stagePage = await evalIn(s, `({ cards: document.querySelectorAll('.piece-card').length, cols: getComputedStyle(document.querySelector('.grid')).gridTemplateColumns.split(' ').length, back: !!document.querySelector('.st-back'), nav: !!document.querySelector('.nav'), first: document.querySelector('.piece-card .pc-title')?.innerText || '' })`)
+  check('poetry stage page: 75 cards in 2-col grid, back button, bottom nav hidden',
+    stagePage.cards === 75 && stagePage.cols === 2 && stagePage.back && !stagePage.nav, JSON.stringify(stagePage))
+  await shot(s, '01c-poetry-stage')
+
+  // 诗文详情页（第 1 篇「江南」）：标题/作者/原文/译文/作者介绍 + 底部操作栏
+  await evalIn(s, `document.querySelector('.piece-card').click()`)
+  await sleep(600)
+  try {
+    await waitFor(async () => (await evalIn(s, `!!document.querySelector('.pp-content') && !!document.querySelector('.pp-translation') && !!document.querySelector('.pp-bio')`)), 8000)
+  } catch { /* checked below */ }
+  const piecePage = await evalIn(s, `({ title: document.querySelector('.pp-title')?.innerText || '', author: document.querySelector('.pp-author')?.innerText || '', hasContent: !!document.querySelector('.pp-content'), hasTrans: !!document.querySelector('.pp-translation'), hasBio: !!document.querySelector('.pp-bio'), markBtn: document.querySelector('.pp-mark-btn')?.innerText || '', navHidden: !document.querySelector('.nav'), scrollOverflow: (() => { const el = document.querySelector('.piece-scroll'); return el ? el.scrollHeight >= el.clientHeight : false })() })`)
+  check('poetry piece page: title/author/content/translation/bio + fixed action bar + nav hidden',
+    piecePage.title === '江南' && piecePage.author.length > 0 && piecePage.hasContent && piecePage.hasTrans && piecePage.hasBio &&
+    piecePage.markBtn.includes('标记会背') && piecePage.navHidden, JSON.stringify(piecePage).slice(0, 220))
+
+  // 标记会背：按钮立即翻转，返回列表卡片变绿、计数+1，并同步到服务端
+  await evalIn(s, `document.querySelector('.pp-mark-btn').click()`)
+  await sleep(300)
+  const markAfter = await evalIn(s, `document.querySelector('.pp-mark-btn')?.innerText || ''`)
+  check('poetry mark: button flips to 已会背 immediately (optimistic)', markAfter.includes('已会背'), markAfter)
+  await sleep(1200)
+  const srvProgress = (await (await fetch(API_BASE + '/api/poetry/progress')).json()).progress
+  const keyFirst = await evalIn(s, `window.__pkey || ''`)
+  check('poetry mark synced to server', srvProgress.some((x) => x.marked === true), JSON.stringify(srvProgress).slice(0, 160))
+
+  // 下一首 → 应显示第 2 篇（长歌行），再返回列表验证绿底与计数
+  await evalIn(s, `document.querySelector('[aria-label="下一首"]').click()`)
+  await sleep(600)
+  const nextTitle = await evalIn(s, `document.querySelector('.pp-title')?.innerText || ''`)
+  check('poetry next: navigates to 2nd piece (长歌行)', nextTitle === '长歌行', nextTitle)
+  const scrollAfterNav = await evalIn(s, `Math.round(document.querySelector('.piece-scroll').scrollTop)`)
+  check('poetry next: reading area scrolled back to top', scrollAfterNav === 0, scrollAfterNav)
+  await evalIn(s, `document.querySelector('.pp-back').click()`)
+  await sleep(500)
+  const greenInfo = await evalIn(s, `({ green: document.querySelectorAll('.piece-card.done').length, count: document.querySelector('.stage-item, .st-sub')?.innerText || '' })`)
+  check('poetry stage list: marked card shows green bg (1 done)', greenInfo.green === 1, JSON.stringify(greenInfo))
+  await evalIn(s, `document.querySelector('.st-back').click()`)
   await sleep(400)
-  const poetryInfo = await evalIn(s, `({ txt: document.body.textContent || '', on: document.querySelector('.nav-item.on')?.innerText || '', hasTimer: !!document.querySelector('.presets') })`)
-  check('poetry: bottom nav switches to 古诗文 placeholder page', poetryInfo.txt.includes('古诗文') && poetryInfo.txt.includes('准备中') && !poetryInfo.hasTimer && poetryInfo.on.includes('古诗文'), JSON.stringify(poetryInfo).slice(0, 160))
-  await shot(s, '01b-poetry')
+  const homeCountAfter = await evalIn(s, `[...document.querySelectorAll('.stage-item .s-count')].map(x => x.innerText.replace(/\\s+/g, ''))`)
+  check('poetry home counts update after marking (小学 1/75)', homeCountAfter[0] === '1/75篇', JSON.stringify(homeCountAfter))
+
+  // 跨设备进度同步：在设备 B 的全新浏览器上下文打开古诗文，应看到设备 A 刚标记的进度（服务端已同步）
+  const { browserContextId: bctx2 } = await send('Target.createBrowserContext')
+  const pcross = await newPage(BASE + '/', { browserContextId: bctx2 })
+  await sleep(500)
+  await evalIn(pcross.sessionId, `(() => { const b=[...document.querySelectorAll('.nav-item')].find(x=>x.innerText.includes('古诗文')); if (b) b.click(); })()`)
+  await sleep(1200)
+  try {
+    await waitFor(async () => {
+      const txt = await evalIn(pcross.sessionId, `[...document.querySelectorAll('.stage-item .s-count')].map(x => x.innerText.replace(/\\s+/g, '')).join('|')`)
+      return txt.startsWith('1/75')
+    }, 8000)
+  } catch { /* checked below */ }
+  const crossCount = await evalIn(pcross.sessionId, `[...document.querySelectorAll('.stage-item .s-count')].map(x => x.innerText.replace(/\\s+/g, ''))`)
+  check('poetry cross-device sync: fresh browser context sees marked progress (小学 1/75)', crossCount[0] === '1/75篇', JSON.stringify(crossCount))
+  await closePage(pcross)
+
+  // 底栏切回番茄钟
   await evalIn(s, `(() => { const b=[...document.querySelectorAll('.nav-item')].find(x=>x.innerText.includes('番茄钟')); b.click(); })()`)
   await sleep(400)
   const navBackOk = await evalIn(s, `!!document.querySelector('.page.home') && !!document.querySelector('.presets') && (document.querySelector('.nav-item.on')?.innerText || '').includes('番茄钟')`)

@@ -4,49 +4,109 @@ import TimerPanel from './views/TimerPanel.vue'
 import HomeView from './views/HomeView.vue'
 import HistoryView from './views/HistoryView.vue'
 import PoetryView from './views/PoetryView.vue'
+import PoetryStageView from './views/PoetryStageView.vue'
+import PoetryPieceView from './views/PoetryPieceView.vue'
 import DoneView from './views/DoneView.vue'
 import BottomNav from './components/BottomNav.vue'
 import { TOOLS } from './lib/tools'
+import { initPoetry, poetryPendingCount, poetrySyncState } from './lib/poetry'
 import { active, initStore, pendingCount, pendingDone, soundOn, storageError, syncState, toggleSound } from './lib/store'
 import { applySwUpdate, swUpdateReady, swUpdating } from './lib/swUpdate'
 
 initStore()
+initPoetry()
 
-/** 当前学习工具：番茄钟（含独立的计时记录页）/ 古诗文（占位） */
-const currentTool = ref('pomodoro')
-/** 番茄钟工具内的子页面：计时首页 / 独立的计时记录页 */
-const pomoPage = ref<'timer' | 'history'>('timer')
-/** 计时专注中隐藏底栏，把高度全部留给倒计时 */
-const showBottomNav = computed(() => TOOLS.length > 1 && !active.value)
+/** 应用内视图栈（pathname 恒为 '/'，只写 history.state 记录栈深，安卓系统返回可逐级返回） */
+type View =
+  | { kind: 'tool-home'; tool: string }
+  | { kind: 'pomo-history' }
+  | { kind: 'poetry-stage'; stage: string }
+  | { kind: 'poetry-piece'; stage: string; id: number }
 
-function navigateTool(id: string): void {
-  currentTool.value = id
-  if (id === 'pomodoro') pomoPage.value = 'timer'
+const stack = ref<View[]>([{ kind: 'tool-home', tool: 'pomodoro' }])
+const current = computed(() => stack.value[stack.value.length - 1])
+const depth = computed(() => stack.value.length - 1)
+
+function pushView(view: View): void {
+  stack.value = [...stack.value, view]
+  history.pushState({ depth: stack.value.length - 1 }, '')
 }
 
-// 进入计时专注态时回到番茄钟计时首页，结束后（含关闭评价页）自然落回计时页
-watch(active, (a) => {
-  if (a) {
-    currentTool.value = 'pomodoro'
-    pomoPage.value = 'timer'
+function replaceRootView(view: View): void {
+  stack.value = [view]
+  history.replaceState({ depth: 0 }, '')
+}
+
+/** 顶部返回键 / 系统返回共用：depth>0 时交给 history.back()（popstate 统一收敛），否则复位根视图 */
+function goBack(): void {
+  if (depth.value > 0) history.back()
+  else replaceRootView({ kind: 'tool-home', tool: currentToolOfRoot() })
+}
+
+function currentToolOfRoot(): string {
+  const first = stack.value[0]
+  return first.kind === 'tool-home' ? first.tool : 'pomodoro'
+}
+
+window.addEventListener('popstate', () => {
+  // 计时进行中 / 结束页打开时：系统返回不应弹出看不见的底层页面，把当前栈深重新压回历史
+  if (active.value || pendingDone.value) {
+    history.pushState({ depth: depth.value }, '')
+    return
   }
+  const d = typeof history.state?.depth === 'number' ? (history.state.depth as number) : 0
+  if (d >= 0 && d < stack.value.length - 1) {
+    stack.value = stack.value.slice(0, d + 1)
+  } else if (d >= stack.value.length) {
+    // 前进入口（刷新后无对应视图）：复位到根，保持 state 与栈一致
+    stack.value = [{ kind: 'tool-home', tool: 'pomodoro' }]
+    history.replaceState({ depth: 0 }, '')
+  }
+})
+history.replaceState({ depth: 0 }, '')
+
+/** 底部工具切换：只在工具主界面（栈深 0）出现，用 replaceState 避免污染历史 */
+function navigateTool(id: string): void {
+  replaceRootView({ kind: 'tool-home', tool: id })
+}
+
+/** 上一首/下一首：替换当前栈顶的诗文 id（不新增历史条目，返回仍回到篇目列表） */
+function replacePiece(id: number): void {
+  const last = stack.value[stack.value.length - 1]
+  if (last.kind !== 'poetry-piece') return
+  stack.value = [...stack.value.slice(0, -1), { ...last, id }]
+  history.replaceState({ depth: stack.value.length - 1 }, '')
+}
+
+/** 只有在工具主界面才显示底部工具栏；计时专注中始终隐藏 */
+const showBottomNav = computed(() => current.value.kind === 'tool-home' && !active.value)
+/** 诗文阅读页：更新浮钮抬高，避免压住底部操作栏 */
+const isPieceReading = computed(() => current.value.kind === 'poetry-piece' && !active.value)
+
+// 进入计时专注态时复位到番茄钟根视图，结束后（含关闭评价页）自然落回计时首页
+watch(active, (a) => {
+  if (a) replaceRootView({ kind: 'tool-home', tool: 'pomodoro' })
 })
 
 const syncChip = computed(() => {
-  if (syncState.value === 'syncing') return { cls: 'busy', text: '同步中' }
-  if (syncState.value === 'offline') {
-    return { cls: 'warn', text: pendingCount.value > 0 ? '离线·已存本机' : '离线' }
-  }
-  if (syncState.value === 'error') {
-    return { cls: 'warn', text: '同步重试中' }
-  }
-  if (pendingCount.value > 0) return { cls: 'busy', text: '待同步' }
+  // 聚合番茄钟与古诗文两个模块的同步状态
+  const pending = pendingCount.value + poetryPendingCount.value
+  const syncingNow = syncState.value === 'syncing' || poetrySyncState.value === 'syncing'
+  const offline = syncState.value === 'offline' || poetrySyncState.value === 'offline'
+  const error = syncState.value === 'error' || poetrySyncState.value === 'error'
+  if (syncingNow) return { cls: 'busy', text: '同步中' }
+  if (offline) return { cls: 'warn', text: pending > 0 ? '离线·已存本机' : '离线' }
+  if (error) return { cls: 'warn', text: '同步重试中' }
+  if (pending > 0) return { cls: 'busy', text: '待同步' }
   return { cls: 'ok', text: '已同步' }
 })
 </script>
 
 <template>
-  <div class="app" :class="{ 'timer-focus': !!active, 'has-bottom-nav': showBottomNav }">
+  <div
+    class="app"
+    :class="{ 'timer-focus': !!active, 'has-bottom-nav': showBottomNav, 'piece-reading': isPieceReading }"
+  >
     <header class="topbar" :class="{ minimal: !!active }">
       <div class="topbar-in">
         <div class="brand">
@@ -83,9 +143,15 @@ const syncChip = computed(() => {
 
     <main class="main">
       <TimerPanel v-if="active" />
-      <PoetryView v-else-if="currentTool === 'poetry'" />
-      <HistoryView v-else-if="pomoPage === 'history'" @go-home="pomoPage = 'timer'" />
-      <HomeView v-else @open-history="pomoPage = 'history'" />
+      <template v-else-if="current.kind === 'poetry-stage'">
+        <PoetryStageView :stage="current.stage" @open-piece="(id: number) => pushView({ kind: 'poetry-piece', stage: current.kind === 'poetry-stage' ? current.stage : '', id })" @back="goBack" />
+      </template>
+      <template v-else-if="current.kind === 'poetry-piece'">
+        <PoetryPieceView :stage="current.stage" :id="current.id" @back="goBack" @navigate="(id: number) => replacePiece(id)" />
+      </template>
+      <HistoryView v-else-if="current.kind === 'pomo-history'" @go-home="goBack" />
+      <PoetryView v-else-if="current.kind === 'tool-home' && current.tool === 'poetry'" @open-stage="(stage: string) => pushView({ kind: 'poetry-stage', stage })" />
+      <HomeView v-else @open-history="pushView({ kind: 'pomo-history' })" />
     </main>
 
     <button
@@ -96,7 +162,7 @@ const syncChip = computed(() => {
       @click="applySwUpdate"
     >{{ swUpdating ? '正在更新…' : '✨ 有新版本啦，点这里更新' }}</button>
 
-    <BottomNav v-if="showBottomNav" :items="TOOLS" :current="currentTool" @navigate="navigateTool" />
+    <BottomNav v-if="showBottomNav" :items="TOOLS" :current="current.kind === 'tool-home' ? current.tool : 'pomodoro'" @navigate="navigateTool" />
 
     <Transition name="fade">
       <DoneView v-if="pendingDone" />
@@ -298,6 +364,11 @@ const syncChip = computed(() => {
   font-weight: 800;
   box-shadow: 0 6px 16px rgba(51, 150, 103, 0.3);
   white-space: nowrap;
+}
+
+/* 诗文阅读页没有底部工具栏但有常驻操作栏：抬高更新浮钮，避免压住「上一首/标记/下一首」 */
+.app.piece-reading .sw-pill {
+  bottom: calc(74px + env(safe-area-inset-bottom, 0px));
 }
 
 .sw-pill:disabled {
