@@ -1,8 +1,8 @@
 # Lulu工具屋（tools-for-lulu）
 
-给女儿用的学习工具集合网页 App（原「LuLu 番茄钟」升级为「Lulu工具屋」），以 PWA 网页形式提供接近原生 App 的体验，部署在 Altare 沙箱 `sg-sgp02` 上，公网地址 `https://lulu.altare.bhawk.de5.net`。目前底部有「番茄钟」与「古诗文」两个工具入口：番茄钟已完整可用（计时首页 + 独立的计时记录页），古诗文为占位页，后续加入古诗词背诵功能（工具注册表见 `app/src/lib/tools.ts`）。
+给女儿用的学习工具集合网页 App（原「LuLu 番茄钟」升级为「Lulu工具屋」），以 PWA 网页形式提供接近原生 App 的体验，部署在 Altare 沙箱 `sg-sgp02` 上，公网地址 `https://lulu.altare.bhawk.de5.net`。底部有「番茄钟」与「古诗文」两个工具：番茄钟包含计时首页与独立的计时记录页；古诗文包含背诵进度首页（学段列表+进度条）、篇目网格与全文阅读详情（背诵进度跨设备同步）。
 
-> 版本约定：**前端 v1.4.2**（`app/package.json`）、**后端 v0.3.1**（`server/server.py` 的 `VERSION`，`/api/health` 返回后端版本号）。配套变更与历史见 [`CHANGELOG.md`](CHANGELOG.md)，第一轮 42 项审查问题及逐项修复状态见 [`docs/代码审查报告.md`](docs/代码审查报告.md)，第二轮残留问题与修复见 [`docs/代码审查报告-第二轮.md`](docs/代码审查报告-第二轮.md)。
+> 版本约定：**前端 v1.5.0**（`app/package.json`）、**后端 v0.4.0**（`server/server.py` 的 `VERSION`，`/api/health` 返回后端版本号）。配套变更与历史见 [`CHANGELOG.md`](CHANGELOG.md)，第一轮 42 项审查问题及逐项修复状态见 [`docs/代码审查报告.md`](docs/代码审查报告.md)，第二轮残留问题与修复见 [`docs/代码审查报告-第二轮.md`](docs/代码审查报告-第二轮.md)，古诗文开发计划见 [`docs/古诗文模块开发计划.md`](docs/古诗文模块开发计划.md)。
 
 ## 功能
 
@@ -12,7 +12,9 @@
 - **提前结束**：二次确认（"继续加油" / "确定结束"），弹窗支持 Esc 取消与焦点循环；记录标记为"提前结束"
 - **结束页**：全屏固定彩纸 + 随机鼓励语 + 自我评价四选一（🤩 超级专注 / 😊 认真专注 / 😅 有点分心 / 😴 有点累啦），可"先不评价"跳过；后台唤醒无声时点击吉祥物可重播提示音
 - **计时记录（独立页面）**：番茄钟标题行右侧的「计时记录 ›」按钮进入独立页面（带「‹ 返回番茄钟」返回按钮，功能不变）：今天 / 本周统计卡片、按天分组（跨午夜自动刷新）、全部 / 已完成 / 未完成筛选、计划与实际时长、**补评**（点"补评"按钮或已有评价表情可修改）、删除（二次确认）
-- **底部工具栏**：两个紧凑小按钮「番茄钟 / 古诗文」（白底卡片风格、高度 46px 仅占 58px 高度；古诗文暂为"敬请期待"占位页），计时专注中自动隐藏，把屏幕留给倒计时
+- **底部工具栏与全局导航**：两个紧凑小按钮「番茄钟 / 古诗文」，**只在工具主界面显示**；子页面（计时记录、古诗文年级篇目、诗文详情）隐藏底栏、仅通过顶部返回键返回，并支持浏览器/安卓系统返回手势（`history.state` 栈深）。计时专注中同样自动隐藏底栏
+- **古诗文背诵（学段列表 → 篇目网格 → 全文阅读）**：古诗文首页按学段（小学/初中/高中）列出总篇数、已背篇数与底部进度条；点击进入年级详情，1 行 2 列展示全部篇目（同名自动带首句副标题，已背卡片淡绿底 + ✓）；点篇目进全文详情（完整标题、作者与朝代、原文、译文、作者/出处介绍），底部操作栏固定不随内容滚动（上一首 / 标记会背 / 下一首，学段内循环切换）。背诵进度存服务端 `lulu.db`（`progress` 表，按稳定 `pieceKey` LWW 合并），跨设备同步；离线可标记、联网自动补传
+- **古诗文数据维护（更新只改数据库）**：内容库为 `server/poetry.db`（只读、与运行库 `lulu.db` 分离）。后续篇目有变动时，**只需更新并替换 `server/poetry.db`**（保持已有 `piece_key` 不变），执行 `bash deploy/deploy.sh` 即可自动上传、完整性校验（篇数=207 且可查询）、按需重启后端，前端无需改代码
 - **跨端与多标签同步**：打开网页即用、无登录；离线可正常计时记录（本机 outbox），联网自动同步；多标签页间计时状态、完成页、outbox 实时同步合并；其他设备的删除通过服务端墓碑集合跨端传播
 - **儿童友好与一屏自适应**：暖色圆润卡片、大按钮、`100dvh` + `clamp()` 分档压缩；番茄钟首页在正常手机/iPad/桌面尺寸**一屏完整显示且不可滑动**（极矮横屏仅在页内兜底滚动），计时记录页为独立滚动页面；PWA 可"添加到主屏幕"全屏运行
 - **PWA 非打断更新**：检测到新版本时不强制刷新正在计时的页面，而是弹出「✨ 有新版本啦，点这里更新」浮动按钮，由用户点击后再更新；点击立即变「正在更新…」，直接对等待中的新 SW 发 `SKIP_WAITING` 并在激活切换或 2 秒兜底后刷新（`updateViaCache: 'none'` 绕过浏览器对 `sw.js` 的 HTTP 缓存）
@@ -26,13 +28,14 @@ CHANGELOG.md                     更新日志（双组件版本说明）
 docs/需求分析与技术选型报告.md   需求拆解 + 技术选型调研
 docs/代码审查报告.md             42 项审查发现、A1–A4 复现证据与逐项修复状态
 docs/screenshots/                实测截图
-server/server.py                 后端 v0.3.1（Python 3.12 标准库 + sqlite3 WAL，零第三方依赖）
+server/server.py                 后端 v0.4.0（Python 3.12 标准库 + sqlite3 WAL，零第三方依赖）
+server/poetry.db                 古诗文只读内容库（207 篇：小学75/初中60/高中72；更新只需替换此文件后重新部署）
 server/run.sh                    进程看护循环（异常退出自动拉起，正常停止不重启）
 server/start.sh / stop.sh        启停脚本（pidfile + /proc cmdline 校验、等待健康检查、SIGTERM 优雅停机）
 app/                             前端源码（Vue 3 + Vite 5 + TypeScript + vite-plugin-pwa，ESLint 9 + Prettier）
-  src/views/                     HomeView（番茄钟首页）HistoryView（独立计时记录页）PoetryView（古诗文占位）TimerPanel DoneView
+  src/views/                     HomeView TimerPanel DoneView HistoryView（计时记录）PoetryView（古诗文首页）PoetryStageView（篇目网格）PoetryPieceView（诗文详情）
   src/components/                Mascot TimerRing EvalPicker（键盘方向键）ConfirmDialog（焦点/Esc）BottomNav
-  src/lib/                       store.ts（状态/计时/同步/多标签合并）swUpdate.ts encourage sound eval format id
+  src/lib/                       store.ts（计时/同步）poetry.ts（古诗文状态/进度同步）local.ts（公共存储/时钟/密钥工具）swUpdate.ts encourage sound eval format id
   eslint.config.js / .prettierrc.json
   public/icons/                  PWA 图标（192 / 512 / 512-maskable / apple-touch-icon）
 web/                             前端构建产物（npm run build 输出到此，已被 .gitignore 忽略，部署前构建）
@@ -71,6 +74,7 @@ tests/responsive.mjs             多尺寸/动态视口/横屏/大字体一屏�
 | `LULU_PORT` | `12180` | 监听端口（仅绑 `127.0.0.1`） |
 | `LULU_DATA` / `LULU_BACKUP` / `LULU_WEB` | `server/data`、`server/backup`、`web/`（本地）；`/opt/lulu/...`（run.sh） | 数据、备份、静态资源目录 |
 | `LULU_LOG_FILE` | `DATA_DIR/lulu.log` | 应用日志路径（自动大小轮转 5MB×3） |
+| `LULU_POETRY_DB` | `server/poetry.db` | 古诗文只读内容库路径（测试隔离或自定义位置用） |
 | `LULU_API_KEY` | 空（不启用） | 非空时 `/api/sync` 与 `GET /api/sessions` 要求请求头 `X-Lulu-Key` 匹配；`/api/health` 始终公开 |
 | `LULU_RATE_LIMIT_PER_MIN` | `180` | 单 IP 每分钟 `/api/sync` 上限，超限 429（IP 取 `CF-Connecting-IP` / `X-Real-IP` / 对端 IP，不信任可伪造的 `X-Forwarded-For`） |
 | `LULU_TEST_MODE` | 关闭 | 仅 `=1` 时开放测试专用 `/api/test-reset`、`/api/test-boom`（正式环境严禁开启） |
@@ -91,9 +95,14 @@ tests/responsive.mjs             多尺寸/动态视口/横屏/大字体一屏�
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET | `/api/health` | `{ok, service:"lulu", version:"0.3.1", time}`（公开，供看护与探活） |
+| GET | `/api/health` | `{ok, service:"lulu", version:"0.4.0", time}`（公开，供看护与探活） |
 | GET | `/api/sessions` | `{ok, sessions:[...]}`，按 `startedAt DESC, endedAt DESC, seq DESC`，最多 10000 条（受 `LULU_API_KEY` 保护，若启用） |
 | POST | `/api/sync` | 要求 `Content-Type: application/json`。请求 `{ops:[{op:"upsert",data:Session}\|{op:"delete",id,deletedAt}]}`；返回 `{ok, serverTime, result:{applied,deleted,skipped,...}, sessions, deletedIds}`（`deletedIds` 为最近墓碑 id，供客户端移除已被其他设备删除的本地缓存） |
+| GET | `/api/poetry/stages` | 学段列表与总篇数（按 小学→初中→高中 排序）；弱 ETag/304；只读库 `server/poetry.db`（`LULU_POETRY_DB` 可覆盖） |
+| GET | `/api/poetry/pieces?stage=小学` | 某学段篇目简表（`id, pieceKey, title, disambiguation, author, authorKind, dynasty, genre, firstLine`），按 id 升序；非法 stage 400 |
+| GET | `/api/poetry/piece/{id}` | 单篇详情（原文、译文、节选范围、JOIN authors 的作者介绍含 bio/alias/代表作）；非法 id 400、不存在 404 |
+| GET | `/api/poetry/progress` | 全部背诵进度 `[{pieceKey, marked, updatedAt, device}]`（存主库 `progress` 表，纳入备份） |
+| POST | `/api/poetry/progress` | 进度同步（强制 JSON，CSRF 防护）：`{items:[{pieceKey, marked(0或1), updatedAt, device}]}`（≤300 条）；LWW 合并，无效 `pieceKey` 跳过并回传 `result.invalidIds`；结构错误 400 |
 | OPTIONS | `/api/*` | 204，不输出 `Access-Control-Allow-Origin`（仅允许同源浏览器调用） |
 | PUT/PATCH/DELETE | 任意 | 405 并带 `Connection: close`（避免未读请求体污染 keep-alive 流） |
 
