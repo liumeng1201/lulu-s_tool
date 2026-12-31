@@ -26,6 +26,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 SERVER = ROOT / "server" / "server.py"
 
+# CI Windows runner 默认 stdout 编码可能是 cp1252：统一 UTF-8 并对无法编码字符容错，避免中文测试名/输出导致 print 崩溃
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+
 COUNT = 0
 
 
