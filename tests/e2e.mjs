@@ -397,6 +397,8 @@ try {
     stagePage.cards === 75 && stagePage.cols === 2 && stagePage.back && !stagePage.nav, JSON.stringify(stagePage))
 
   // 卡片不显示体裁标签；超长标题用跑马灯滚动，短标题保持静止不滚动
+  // 显式模拟非减少动画模式，避免 CI 系统开启 reduced-motion 时无障碍停滚导致断言偶发失败
+  await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] }, s)
   const titleStyle = await evalIn(s, `(() => {
     const cards = [...document.querySelectorAll('.piece-card')];
     const noGenre = cards.every(c => !c.querySelector('.pc-genre'));
@@ -415,6 +417,7 @@ try {
     };
   })()`)
   check('poetry stage: no genre tags on cards', titleStyle.noGenre)
+  await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: '' }] }, s)
   check('poetry title marquee: short title static, long title scrolls seamlessly',
     titleStyle.shortNotMarquee && titleStyle.shortTxt === '江南' && titleStyle.hasLong && titleStyle.longMarquee && titleStyle.longCloneHidden && titleStyle.animating,
     JSON.stringify(titleStyle))
