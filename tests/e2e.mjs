@@ -395,6 +395,29 @@ try {
   const stagePage = await evalIn(s, `({ cards: document.querySelectorAll('.piece-card').length, cols: getComputedStyle(document.querySelector('.grid')).gridTemplateColumns.split(' ').length, back: !!document.querySelector('.st-back'), nav: !!document.querySelector('.nav'), first: document.querySelector('.piece-card .pc-title')?.innerText || '' })`)
   check('poetry stage page: 75 cards in 2-col grid, back button, bottom nav hidden',
     stagePage.cards === 75 && stagePage.cols === 2 && stagePage.back && !stagePage.nav, JSON.stringify(stagePage))
+
+  // 卡片不显示体裁标签；超长标题用跑马灯滚动，短标题保持静止不滚动
+  const titleStyle = await evalIn(s, `(() => {
+    const cards = [...document.querySelectorAll('.piece-card')];
+    const noGenre = cards.every(c => !c.querySelector('.pc-genre'));
+    const shortBox = cards[0].querySelector('.pc-title');
+    const longCard = cards.find(c => (c.getAttribute('aria-label') || '').includes('望湖楼')) || cards.find(c => (c.querySelector('.pc-title')?.getAttribute('title') || '').length >= 10);
+    const longBox = longCard ? longCard.querySelector('.pc-title') : null;
+    const track = longBox ? longBox.querySelector('.pc-title-inner') : null;
+    return {
+      noGenre,
+      shortNotMarquee: shortBox ? !shortBox.classList.contains('marquee') : false,
+      shortTxt: shortBox ? shortBox.innerText : '',
+      hasLong: !!longBox,
+      longMarquee: longBox ? longBox.classList.contains('marquee') : false,
+      longCloneHidden: longBox ? !!longBox.querySelector('.pc-title-text.clone[aria-hidden="true"]') : false,
+      animating: track ? getComputedStyle(track).animationName !== 'none' && parseFloat(getComputedStyle(track).animationDuration) > 0 : false
+    };
+  })()`)
+  check('poetry stage: no genre tags on cards', titleStyle.noGenre)
+  check('poetry title marquee: short title static, long title scrolls seamlessly',
+    titleStyle.shortNotMarquee && titleStyle.shortTxt === '江南' && titleStyle.hasLong && titleStyle.longMarquee && titleStyle.longCloneHidden && titleStyle.animating,
+    JSON.stringify(titleStyle))
   await shot(s, '01c-poetry-stage')
 
   // 诗文详情页（第 1 篇「江南」）：标题/作者/原文/译文/作者介绍 + 底部操作栏

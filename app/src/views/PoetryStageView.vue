@@ -4,7 +4,7 @@ const scrollMemory = new Map<string, number>()
 </script>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ensureStageList, isMarked, markedCountOf, stageLists, stageState, type PoetryPieceBrief } from '../lib/poetry'
 
 const props = defineProps<{ stage: string }>()
@@ -29,8 +29,44 @@ function subtitleOf(p: PoetryPieceBrief): string {
 // 列表滚动位置记忆：从详情页返回时恢复到离开前的位置
 const scrollEl = ref<HTMLElement | null>(null)
 
+// 长标题跑马灯：仅当文字实际宽度超出卡片标题区时才滚动，短标题保持静止
+const titleBoxes = new Map<string, HTMLElement>()
+const overflowing = ref<Record<string, boolean>>({})
+
+function setTitleBox(pieceKey: string, el: unknown): void {
+  if (el instanceof HTMLElement) titleBoxes.set(pieceKey, el)
+  else titleBoxes.delete(pieceKey)
+}
+
+function measureTitles(): void {
+  const next: Record<string, boolean> = {}
+  for (const [key, box] of titleBoxes) {
+    const span = box.querySelector<HTMLElement>('.pc-title-text')
+    // 临界宽度（含 1px 余量）也触发跑马灯，避免因字体渲染微差把末尾字截成省略号
+    if (span) next[key] = span.getBoundingClientRect().width > box.clientWidth - 1.5
+  }
+  overflowing.value = next
+}
+
+let measureRaf = 0
+function scheduleMeasure(): void {
+  cancelAnimationFrame(measureRaf)
+  measureRaf = requestAnimationFrame(() => {
+    void nextTick(() => measureTitles())
+  })
+}
+
+function marqueeDuration(title: string): string {
+  // 时长随字数线性增加，保证滚动速度舒适（约每字 0.6 秒，最短 6 秒一轮）
+  return Math.max(6, Math.ceil(title.length * 0.6)) + 's'
+}
+
 onMounted(async () => {
+  window.addEventListener('resize', scheduleMeasure)
+  // 字体异步加载完成后重新测量（字体切换可能导致文字宽度微变）
+  if (typeof document.fonts !== 'undefined') void document.fonts.ready.then(() => scheduleMeasure()).catch(() => undefined)
   if (!(await ensureStageList(props.stage))) return
+  scheduleMeasure()
   const saved = scrollMemory.get(props.stage)
   if (saved && scrollEl.value) {
     requestAnimationFrame(() => {
@@ -39,7 +75,11 @@ onMounted(async () => {
   }
 })
 
+watch(pieces, () => scheduleMeasure(), { flush: 'post' })
+
 onBeforeUnmount(() => {
+  window.removeEventListener('resize', scheduleMeasure)
+  cancelAnimationFrame(measureRaf)
   if (scrollEl.value) scrollMemory.set(props.stage, scrollEl.value.scrollTop)
 })
 
@@ -76,10 +116,23 @@ const stateText = computed(() => {
           @click="emit('open-piece', p.id)"
         >
           <span v-if="isMarked(p.pieceKey)" class="done-badge" aria-hidden="true">✓</span>
-          <span class="pc-title">{{ p.title }}</span>
+          <span
+            :ref="(el) => setTitleBox(p.pieceKey, el)"
+            class="pc-title"
+            :class="{ marquee: overflowing[p.pieceKey] }"
+            :title="p.title"
+          >
+            <span
+              class="pc-title-inner"
+              :class="{ run: overflowing[p.pieceKey] }"
+              :style="overflowing[p.pieceKey] ? { animationDuration: marqueeDuration(p.title) } : undefined"
+            >
+              <span class="pc-title-text">{{ p.title }}</span>
+              <span v-if="overflowing[p.pieceKey]" class="pc-title-text clone" aria-hidden="true">{{ p.title }}</span>
+            </span>
+          </span>
           <span v-if="subtitleOf(p)" class="pc-subtitle">{{ subtitleOf(p) }}</span>
           <span class="pc-author">{{ p.author }}<template v-if="p.dynasty"> · {{ p.dynasty }}</template></span>
-          <span class="pc-genre">{{ p.genre }}</span>
         </button>
       </div>
     </div>
@@ -200,6 +253,8 @@ const stateText = computed(() => {
 }
 
 .pc-title {
+  display: block;
+  width: 100%;
   max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -208,6 +263,42 @@ const stateText = computed(() => {
   font-weight: 800;
   line-height: 1.3;
   color: var(--ink);
+}
+
+.pc-title:not(.marquee) .pc-title-inner {
+  display: inline;
+}
+
+.pc-title-inner {
+  white-space: nowrap;
+}
+
+.pc-title-inner.run {
+  display: inline-flex;
+  align-items: baseline;
+  animation-name: pc-marquee;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+  will-change: transform;
+}
+
+.pc-title-inner.run .pc-title-text {
+  padding-right: 2.5em;
+}
+
+@keyframes pc-marquee {
+  from {
+    transform: translateX(0);
+  }
+  to {
+    transform: translateX(-50%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pc-title-inner.run {
+    animation: none;
+  }
 }
 
 .pc-subtitle {
@@ -224,20 +315,6 @@ const stateText = computed(() => {
   font-size: 12px;
   font-weight: 600;
   color: var(--ink-soft);
-}
-
-.pc-genre {
-  font-size: 10.5px;
-  font-weight: 700;
-  padding: 1px 7px;
-  border-radius: 999px;
-  background: rgba(0, 0, 0, 0.05);
-  color: var(--ink-faint);
-}
-
-.piece-card.done .pc-genre {
-  background: rgba(31, 122, 80, 0.12);
-  color: #1f7a50;
 }
 
 .st-state {

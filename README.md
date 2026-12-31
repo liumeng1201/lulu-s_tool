@@ -2,7 +2,7 @@
 
 给女儿用的学习工具集合网页 App（原「LuLu 番茄钟」升级为「Lulu工具屋」），以 PWA 网页形式提供接近原生 App 的体验，部署在 Altare 沙箱 `sg-sgp02` 上，公网地址 `https://lulu.altare.bhawk.de5.net`。底部有「番茄钟」与「古诗文」两个工具：番茄钟包含计时首页与独立的计时记录页；古诗文包含背诵进度首页（学段列表+进度条）、篇目网格与全文阅读详情（背诵进度跨设备同步）。
 
-> 版本约定：**前端 v1.5.1**（`app/package.json`）、**后端 v0.4.1**（`server/server.py` 的 `VERSION`，`/api/health` 返回后端版本号）。配套变更与历史见 [`CHANGELOG.md`](CHANGELOG.md)，第一轮 42 项审查问题及逐项修复状态见 [`docs/代码审查报告.md`](docs/代码审查报告.md)，第二轮残留问题与修复见 [`docs/代码审查报告-第二轮.md`](docs/代码审查报告-第二轮.md)，古诗文开发计划见 [`docs/古诗文模块开发计划.md`](docs/古诗文模块开发计划.md)。
+> 版本约定：**前端 v1.5.2**（`app/package.json`）、**后端 v0.4.1**（`server/server.py` 的 `VERSION`，`/api/health` 返回后端版本号）。配套变更与历史见 [`CHANGELOG.md`](CHANGELOG.md)，第一轮 42 项审查问题及逐项修复状态见 [`docs/代码审查报告.md`](docs/代码审查报告.md)，第二轮残留问题与修复见 [`docs/代码审查报告-第二轮.md`](docs/代码审查报告-第二轮.md)，古诗文开发计划见 [`docs/古诗文模块开发计划.md`](docs/古诗文模块开发计划.md)。
 
 ## 功能
 
