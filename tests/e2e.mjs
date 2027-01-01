@@ -434,8 +434,13 @@ try {
     piecePage.title === '江南' && piecePage.author.length > 0 && piecePage.hasContent && piecePage.hasTrans && piecePage.hasBio &&
     piecePage.markBtn.includes('标记会背') && piecePage.navHidden, JSON.stringify(piecePage).slice(0, 220))
 
-  // 标记会背：按钮立即翻转，返回列表卡片变绿、计数+1，并同步到服务端
+  // 标记会背：按钮立即翻转 + 推荐鼓励反馈（气泡/小星星/按钮弹性），随后返回列表卡片变绿、计数+1，并同步到服务端
+  await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] }, s)
   await evalIn(s, `document.querySelector('.pp-mark-btn').click()`)
+  await sleep(150)
+  const praiseNow = await evalIn(s, `({ text: document.querySelector('.pp-praise')?.innerText || '', sparks: document.querySelectorAll('.pp-spark').length, bounced: !!document.querySelector('.pp-mark-btn.bounce'), btn: document.querySelector('.pp-mark-btn')?.innerText || '' })`)
+  check('poetry mark feedback: praise bubble + particle burst + button bounce',
+    praiseNow.text.length > 0 && praiseNow.sparks >= 8 && praiseNow.bounced && praiseNow.btn.includes('已会背'), JSON.stringify(praiseNow))
   await sleep(300)
   const markAfter = await evalIn(s, `document.querySelector('.pp-mark-btn')?.innerText || ''`)
   check('poetry mark: button flips to 已会背 immediately (optimistic)', markAfter.includes('已会背'), markAfter)
@@ -492,10 +497,12 @@ try {
   await evalIn(s, `document.querySelector('.pp-mark-btn').click()`)
   await sleep(300)
   const unmarkTxt = await evalIn(s, `document.querySelector('.pp-mark-btn')?.innerText || ''`)
+  const praiseAfterUnmark = await evalIn(s, `!!document.querySelector('.pp-praise')`)
   await sleep(800)
   const srvAfterUnmark = (await (await fetch(API_BASE + '/api/poetry/progress')).json()).progress
-  check('poetry unmark: flips back to 标记会背 and syncs false to server',
-    unmarkTxt.includes('标记会背') && srvAfterUnmark.every((x) => x.marked === false), JSON.stringify({ unmarkTxt, srvAfterUnmark }))
+  check('poetry unmark: flips back to 标记会背, clears praise silently and syncs false to server',
+    unmarkTxt.includes('标记会背') && !praiseAfterUnmark && srvAfterUnmark.every((x) => x.marked === false),
+    JSON.stringify({ unmarkTxt, praiseAfterUnmark, srvAfterUnmark }))
   // 再标回已会背供后面的跨设备同步断言复用
   await evalIn(s, `document.querySelector('.pp-mark-btn').click()`)
   await sleep(1000)
@@ -975,6 +982,106 @@ try {
     }
     await closePage(swp)
   }
+
+  // ================= 鼓励里程碑（B）：全新浏览器上下文验证，不干扰上面设备 A 的进度 =================
+  // 多个里程碑场景共享同一测试后端：每个场景前用 test-reset 清空服务端数据，避免今日计数/进度互相污染；
+  // 若外部测试目标未开启 TEST_MODE 则跳过这些场景（本地与服务器隔离验证均开启）
+  const canReset = (await fetch(API_BASE + '/api/test-reset', { method: 'POST' })).status === 200
+  if (!canReset) console.log('skip poetry milestone scenarios: test-reset unavailable')
+  const piecesXiaoxue = (await (await fetch(API_BASE + '/api/poetry/pieces?stage=' + encodeURIComponent('小学'))).json()).pieces
+
+  // B3 今日已背 3 篇
+  if (canReset) {
+    await fetch(API_BASE + '/api/test-reset', { method: 'POST' })
+    await sleep(150)
+    const { browserContextId: c1 } = await send('Target.createBrowserContext')
+    const pg = await newPage(BASE + '/', { browserContextId: c1 })
+    const sid = pg.sessionId
+    await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] }, sid)
+    await sleep(500)
+    await evalIn(sid, `(() => { const b=[...document.querySelectorAll('.nav-item')].find(x=>x.innerText.includes('古诗文')); if (b) b.click(); })()`)
+    try { await waitFor(async () => (await evalIn(sid, `document.querySelectorAll('.stage-item').length`)) === 3, 8000) } catch { /* below */ }
+    await evalIn(sid, `document.querySelector('.stage-item').click()`)
+    try { await waitFor(async () => (await evalIn(sid, `document.querySelectorAll('.piece-card').length`)) === 75, 8000) } catch { /* below */ }
+    for (let i = 0; i < 3; i++) {
+      await evalIn(sid, `document.querySelectorAll('.piece-card')[${i}].click()`)
+      await sleep(700)
+      await evalIn(sid, `document.querySelector('.pp-mark-btn').click()`)
+      await sleep(180)
+      if (i < 2) {
+        await evalIn(sid, `document.querySelector('.pp-back').click()`)
+        await sleep(450)
+      }
+    }
+    const todayMilestone = await evalIn(sid, `({ text: document.querySelector('.pp-praise')?.innerText || '', cls: document.querySelector('.pp-praise')?.className || '' })`)
+    check('poetry milestone: 3rd mark today shows today-goal bubble',
+      todayMilestone.text.includes('3 篇') && todayMilestone.cls.includes('today'), JSON.stringify(todayMilestone))
+    await closePage(pg)
+  }
+
+  // B2 学段进度达到 25%（种入 18 篇已背 → 标记第 19 篇触发）
+  if (canReset) {
+    await fetch(API_BASE + '/api/test-reset', { method: 'POST' })
+    await sleep(150)
+    const { browserContextId: c2 } = await send('Target.createBrowserContext')
+    const pg = await newPage(BASE + '/', { browserContextId: c2 })
+    const sid = pg.sessionId
+    await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] }, sid)
+    await sleep(500)
+    const seed = {}
+    const yest = Date.now() - 86400000
+    for (const p of piecesXiaoxue.slice(0, 18)) seed[p.pieceKey] = { pieceKey: p.pieceKey, marked: true, updatedAt: yest, device: 'seed' }
+    await evalIn(sid, `localStorage.setItem('lulu.poetry.progress.v1', ${JSON.stringify(JSON.stringify(seed))})`)
+    await reload(sid)
+    await sleep(600)
+    await evalIn(sid, `(() => { const b=[...document.querySelectorAll('.nav-item')].find(x=>x.innerText.includes('古诗文')); if (b) b.click(); })()`)
+    try { await waitFor(async () => (await evalIn(sid, `document.querySelectorAll('.stage-item').length`)) === 3, 8000) } catch { /* below */ }
+    await evalIn(sid, `document.querySelector('.stage-item').click()`)
+    try { await waitFor(async () => (await evalIn(sid, `document.querySelectorAll('.piece-card').length`)) === 75, 8000) } catch { /* below */ }
+    await evalIn(sid, `document.querySelectorAll('.piece-card')[18].click()`)
+    await sleep(800)
+    await evalIn(sid, `document.querySelector('.pp-mark-btn').click()`)
+    await sleep(220)
+    const ms25 = await evalIn(sid, `({ text: document.querySelector('.pp-praise')?.innerText || '', cls: document.querySelector('.pp-praise')?.className || '' })`)
+    check('poetry milestone: crossing 25% shows golden milestone bubble',
+      ms25.text.includes('25%') && ms25.cls.includes('milestone'), JSON.stringify(ms25))
+    await closePage(pg)
+  }
+
+  // B1 学段全部背完（种入 74 篇 → 标记最后 1 篇触发庆祝卡片）
+  if (canReset) {
+    await fetch(API_BASE + '/api/test-reset', { method: 'POST' })
+    await sleep(150)
+    const { browserContextId: c3 } = await send('Target.createBrowserContext')
+    const pg = await newPage(BASE + '/', { browserContextId: c3 })
+    const sid = pg.sessionId
+    await sleep(500)
+    const seed = {}
+    const yest = Date.now() - 86400000
+    for (const p of piecesXiaoxue.slice(0, 74)) seed[p.pieceKey] = { pieceKey: p.pieceKey, marked: true, updatedAt: yest, device: 'seed' }
+    await evalIn(sid, `localStorage.setItem('lulu.poetry.progress.v1', ${JSON.stringify(JSON.stringify(seed))})`)
+    await reload(sid)
+    await sleep(600)
+    await evalIn(sid, `(() => { const b=[...document.querySelectorAll('.nav-item')].find(x=>x.innerText.includes('古诗文')); if (b) b.click(); })()`)
+    try { await waitFor(async () => (await evalIn(sid, `document.querySelectorAll('.stage-item').length`)) === 3, 8000) } catch { /* below */ }
+    await evalIn(sid, `document.querySelector('.stage-item').click()`)
+    try { await waitFor(async () => (await evalIn(sid, `document.querySelectorAll('.piece-card').length`)) === 75, 8000) } catch { /* below */ }
+    await evalIn(sid, `document.querySelectorAll('.piece-card')[74].click()`)
+    await sleep(900)
+    await evalIn(sid, `document.querySelector('.pp-mark-btn').click()`)
+    await sleep(350)
+    const allDoneInfo = await evalIn(sid, `({ shown: !!document.querySelector('.pp-all'), title: document.querySelector('.pp-all-title')?.innerText || '', btn: !!document.querySelector('.pp-all-btn') })`)
+    check('poetry milestone: completing all 75 shows celebration card',
+      allDoneInfo.shown && allDoneInfo.title.includes('全部背完') && allDoneInfo.btn, JSON.stringify(allDoneInfo))
+    await shot(sid, '01d-poetry-all-done')
+    await evalIn(sid, `document.querySelector('.pp-all-btn').click()`)
+    await sleep(300)
+    const allDismissed = await evalIn(sid, `!document.querySelector('.pp-all')`)
+    check('poetry milestone: celebration card dismisses via 继续加油', allDismissed)
+    await closePage(pg)
+  }
+
+  if (canReset) await fetch(API_BASE + '/api/test-reset', { method: 'POST' })
 
   console.log(`\nRESULT pass=${pass} fail=${fail}`)
   process.exitCode = fail ? 1 : 0

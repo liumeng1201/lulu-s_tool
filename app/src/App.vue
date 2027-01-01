@@ -105,7 +105,12 @@ const syncChip = computed(() => {
 <template>
   <div
     class="app"
-    :class="{ 'timer-focus': !!active, 'has-bottom-nav': showBottomNav, 'piece-reading': isPieceReading }"
+    :class="{
+      'timer-focus': !!active,
+      'has-bottom-nav': showBottomNav,
+      'piece-reading': isPieceReading,
+      'sw-ready': swUpdateReady
+    }"
   >
     <header class="topbar" :class="{ minimal: !!active }">
       <div class="topbar-in">
@@ -369,6 +374,11 @@ const syncChip = computed(() => {
 /* 诗文阅读页没有底部工具栏但有常驻操作栏：抬高更新浮钮，避免压住「上一首/标记/下一首」 */
 .app.piece-reading .sw-pill {
   bottom: calc(74px + env(safe-area-inset-bottom, 0px));
+}
+
+/* 阅读页同时出现鼓励气泡（位于操作栏上方 66px 处）时，把更新浮钮再抬高，避免叠压气泡 */
+.app.piece-reading.sw-ready .sw-pill {
+  bottom: calc(118px + env(safe-area-inset-bottom, 0px));
 }
 
 .sw-pill:disabled {

@@ -39,9 +39,10 @@ function note(c: AudioContext, freq: number, startAt: number, dur: number, gainP
   osc.stop(startAt + dur + 0.05)
 }
 
-/** 'done'：叮咚上行小旋律；'rest'：温柔下行两音；'tap'：轻点提示。
+/** 'done'：叮咚上行小旋律；'rest'：温柔下行两音；'tap'：轻点提示；
+ *  'mark'：背会一篇的清脆双音；'milestone'：里程碑/全部背完的明亮小琶音。
  *  先 await resume() 再排程，避免 suspended 状态下音符在恢复前被跳过。 */
-export async function playChime(kind: 'done' | 'rest' | 'tap'): Promise<void> {
+export async function playChime(kind: 'done' | 'rest' | 'tap' | 'mark' | 'milestone'): Promise<void> {
   const c = getCtx()
   if (!c) return
   try {
@@ -63,6 +64,17 @@ export async function playChime(kind: 'done' | 'rest' | 'tap'): Promise<void> {
   } else if (kind === 'rest') {
     note(c, 783.99, t, 0.35, 0.2)
     note(c, 587.33, t + 0.22, 0.5, 0.2)
+  } else if (kind === 'mark') {
+    note(c, 987.77, t, 0.16, 0.16)
+    note(c, 1318.51, t + 0.09, 0.26, 0.16)
+  } else if (kind === 'milestone') {
+    const seq: Array<[number, number]> = [
+      [783.99, 0],
+      [987.77, 0.1],
+      [1174.66, 0.2],
+      [1567.98, 0.32],
+    ]
+    for (const [f, off] of seq) note(c, f, t + off, 0.34, 0.2)
   } else {
     note(c, 880, t, 0.12, 0.12)
   }
